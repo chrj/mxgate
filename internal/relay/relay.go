@@ -313,7 +313,7 @@ func actionFor(err error) audit.Action {
 // record writes e to the audit log. The client already has its answer from
 // Google at that point, so a fault here goes to the operational log only.
 func (r *Relay) record(ctx context.Context, e audit.Event) {
-	if err := r.Audit.Write(e); err != nil {
+	if err := r.Audit.Write(ctx, e); err != nil {
 		r.Logger.ErrorContext(ctx, "the audit log lost an event",
 			"session", e.Session, "id", e.ID, "stage", e.Stage, "action", e.Action, "error", err)
 	}

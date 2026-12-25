@@ -31,6 +31,7 @@ func TestParseRefuses(t *testing.T) {
 		"short hostname": {`{"hostname": "mx"}`, "hostname"},
 		"no key":         {`{` + minimal + `, "tls": {"cert_file": "c"}}`, "tls.key_file"},
 		"TLS required":   {`{` + minimal + `, "tls": {"require": true}}`, "tls.require"},
+		"bad format":     {`{` + minimal + `, "audit": {"format": "xml"}}`, "audit.format"},
 		"bad prefix":     {`{` + minimal + `, "headers": {"prefix": "Received"}}`, "headers.prefix"},
 		"zero limit":     {`{` + minimal + `, "limits": {"max_hops": 0}}`, "limits.max_hops"},
 		"bad duration":   {`{` + minimal + `, "dns": {"timeout": "5"}}`, "missing unit"},

@@ -29,6 +29,21 @@ import (
 
 const good = "From: a@example.net\r\nMessage-ID: <1@example.net>\r\nSubject: hello\r\n\r\n.dot line\r\nbody\r\n"
 
+// auditLine holds the keys of the audit log that the tests read.
+type auditLine struct {
+	Stage         string       `json:"stage"`
+	Action        audit.Action `json:"action"`
+	ID            string       `json:"id"`
+	ClientIP      string       `json:"client_ip"`
+	Recipients    []string     `json:"recipients"`
+	MessageID     string       `json:"message_id"`
+	Bytes         int64        `json:"bytes"`
+	SHA256        string       `json:"sha256"`
+	Verdict       string       `json:"verdict"`
+	Error         string       `json:"error"`
+	UpstreamReply string       `json:"upstream_reply"`
+}
+
 // world is a relay between a client at 192.0.2.7 and a server that stands for
 // Google.
 type world struct {
@@ -87,7 +102,7 @@ func newWorld(t *testing.T, o options) *world {
 		Config:   cfg,
 		Checker:  check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
 		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.google.ClientTLSConfig()},
-		Audit:    audit.New(w.audit),
+		Audit:    audit.New(slog.NewJSONHandler(w.audit, nil)),
 		Logger:   slog.New(slog.DiscardHandler),
 	}
 	w.relay = smtptest.NewUnstartedPipeServer(nil)
@@ -130,13 +145,13 @@ func code(t *testing.T, err error) int {
 }
 
 // events closes the relay, so that every session ended, and reads the log.
-func (w *world) events() []audit.Event {
+func (w *world) events() []auditLine {
 	w.t.Helper()
 	w.relay.Close()
-	var events []audit.Event
+	var events []auditLine
 	dec := json.NewDecoder(w.audit)
 	for dec.More() {
-		var e audit.Event
+		var e auditLine
 		if err := dec.Decode(&e); err != nil {
 			w.t.Fatal(err)
 		}

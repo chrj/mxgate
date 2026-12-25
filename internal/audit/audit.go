@@ -1,13 +1,10 @@
-// Package audit writes one line of JSON for each decision of the relay.
+// Package audit logs each decision of the relay with log/slog.
 package audit
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"sync"
+	"log/slog"
 	"time"
 )
 
@@ -28,74 +25,108 @@ const (
 	Aborted Action = "aborted"
 )
 
-// Event is one line of the audit log. It holds no subject and no content.
+// Event is one record of the audit log. It holds no subject and no content.
 type Event struct {
-	Time time.Time `json:"time"`
+	Time time.Time
 	// Stage is "connection", "recipient" or "message".
-	Stage   string `json:"stage"`
-	Action  Action `json:"action"`
-	Session string `json:"session"`
+	Stage   string
+	Action  Action
+	Session string
 	// ID is the transaction. The Received header of the message holds it too.
-	ID         string   `json:"id,omitempty"`
-	ClientIP   string   `json:"client_ip"`
-	ClientName string   `json:"client_name,omitempty"`
-	Helo       string   `json:"helo,omitempty"`
-	TLS        string   `json:"tls,omitempty"`
-	Sender     string   `json:"sender"`
-	Recipients []string `json:"recipients,omitempty"`
-	RBL        []string `json:"rbl,omitempty"`
-	SPF        string   `json:"spf,omitempty"`
-	DKIM       []string `json:"dkim,omitempty"`
-	DMARC      string   `json:"dmarc,omitempty"`
-	FromDomain string   `json:"from_domain,omitempty"`
-	MessageID  string   `json:"message_id,omitempty"`
-	Bytes      int64    `json:"bytes,omitempty"`
-	SHA256     string   `json:"sha256,omitempty"`
+	ID         string
+	ClientIP   string
+	ClientName string
+	Helo       string
+	TLS        string
+	Sender     string
+	Recipients []string
+	RBL        []string
+	SPF        string
+	DKIM       []string
+	DMARC      string
+	FromDomain string
+	MessageID  string
+	Bytes      int64
+	SHA256     string
 	// Verdict is "clean" or "spam", and Reasons says which filters matched.
-	Verdict string   `json:"verdict,omitempty"`
-	Reasons []string `json:"reasons,omitempty"`
+	Verdict string
+	Reasons []string
 	// Error is the reply to the client, or the fault behind it.
-	Error string `json:"error,omitempty"`
+	Error string
 	// Upstream is the server that took the message, and UpstreamReply is its
 	// answer.
-	Upstream      string `json:"upstream,omitempty"`
-	UpstreamReply string `json:"upstream_reply,omitempty"`
-	DurationMS    int64  `json:"duration_ms"`
+	Upstream      string
+	UpstreamReply string
+	DurationMS    int64
 }
 
-// Log writes events. It is safe for concurrent use.
+// Log writes events through a handler of log/slog. It is safe for concurrent
+// use.
+//
+// It calls the handler and not an slog.Logger, because a Logger drops the
+// error of a write. The caller must know that an event is lost.
 type Log struct {
-	mu sync.Mutex
-	w  io.Writer
+	handler slog.Handler
 }
 
-// New returns a Log that writes to w.
-func New(w io.Writer) *Log { return &Log{w: w} }
+// New returns a Log that gives its events to h.
+func New(h slog.Handler) *Log { return &Log{handler: h} }
 
-// Open returns a Log that appends to the file at path, and a function that
-// closes the file. The path "-" is the standard output.
-func Open(path string) (*Log, func() error, error) {
-	if path == "-" {
-		return New(os.Stdout), func() error { return nil }, nil
-	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open the audit log: %w", err)
-	}
-	return New(f), f.Close, nil
-}
-
-// Write appends e to the log.
-func (l *Log) Write(e Event) error {
-	line, err := json.Marshal(e)
-	if err != nil {
-		return fmt.Errorf("encode audit event %s: %w", e.ID, err)
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, err := l.w.Write(append(line, '\n')); err != nil {
+// Write logs e. The message of the record is the stage and the action, such as
+// "message accepted". The record leaves out each empty value but the sender,
+// because an empty sender is the sender of a bounce.
+func (l *Log) Write(ctx context.Context, e Event) error {
+	r := slog.NewRecord(e.Time, slog.LevelInfo, e.Stage+" "+string(e.Action), 0)
+	r.AddAttrs(e.attrs()...)
+	if err := l.handler.Handle(ctx, r); err != nil {
 		return fmt.Errorf("write audit event %s: %w", e.ID, err)
 	}
 	return nil
+}
+
+func (e Event) attrs() []slog.Attr {
+	attrs := []slog.Attr{
+		slog.String("stage", e.Stage),
+		slog.String("action", string(e.Action)),
+		slog.String("session", e.Session),
+		slog.String("client_ip", e.ClientIP),
+		slog.String("sender", e.Sender),
+		slog.Int64("duration_ms", e.DurationMS),
+	}
+	for _, v := range []struct{ key, value string }{
+		{"id", e.ID},
+		{"client_name", e.ClientName},
+		{"helo", e.Helo},
+		{"tls", e.TLS},
+		{"spf", e.SPF},
+		{"dmarc", e.DMARC},
+		{"from_domain", e.FromDomain},
+		{"message_id", e.MessageID},
+		{"sha256", e.SHA256},
+		{"verdict", e.Verdict},
+		{"error", e.Error},
+		{"upstream", e.Upstream},
+		{"upstream_reply", e.UpstreamReply},
+	} {
+		if v.value != "" {
+			attrs = append(attrs, slog.String(v.key, v.value))
+		}
+	}
+	for _, v := range []struct {
+		key    string
+		values []string
+	}{
+		{"recipients", e.Recipients},
+		{"rbl", e.RBL},
+		{"dkim", e.DKIM},
+		{"reasons", e.Reasons},
+	} {
+		if len(v.values) > 0 {
+			attrs = append(attrs, slog.Any(v.key, v.values))
+		}
+	}
+	if e.Bytes > 0 {
+		attrs = append(attrs, slog.Int64("bytes", e.Bytes))
+	}
+	return attrs
 }

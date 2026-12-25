@@ -10,7 +10,8 @@
     "format": "text"
   },
   "audit": {
-    "file": "/var/log/google-workspace-relay/audit.jsonl"
+    "file": "/var/log/google-workspace-relay/audit.jsonl",
+    "format": "json"
   },
   "tls": {
     "cert_file": "/run/credentials/google-workspace-relay.service/cert.pem",
