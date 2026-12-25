@@ -1,0 +1,42 @@
+[Unit]
+Description=Mail relay in front of Google Workspace
+Documentation=https://github.com/chrj/google-workspace-relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/google-workspace-relay -config /etc/google-workspace-relay/config.json
+Restart=on-failure
+RestartSec=5
+# Keep this longer than shutdown_timeout.
+TimeoutStopSec=45
+
+# systemd reads the certificate as root, so the relay needs no access to the
+# directory of the ACME client.
+LoadCredential=cert.pem:/etc/letsencrypt/live/mx.example.com/fullchain.pem
+LoadCredential=key.pem:/etc/letsencrypt/live/mx.example.com/privkey.pem
+
+DynamicUser=yes
+StateDirectory=google-workspace-relay
+StateDirectoryMode=0700
+LogsDirectory=google-workspace-relay
+LogsDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

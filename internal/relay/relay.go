@@ -1,0 +1,394 @@
+// Package relay connects the SMTP server to the filters, the audit log and the
+// upstream servers of Google.
+//
+// The relay keeps no queue. It opens the transaction with Google while the
+// client waits, and it gives the client the answer of Google. As a result, it
+// never holds a message that it took, and it never sends a bounce.
+package relay
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/textproto"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/chrj/smtpd/v2"
+	"github.com/chrj/smtpd/v2/middleware"
+
+	"github.com/chrj/google-workspace-relay/internal/audit"
+	"github.com/chrj/google-workspace-relay/internal/check"
+	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/google-workspace-relay/internal/upstream"
+)
+
+// Relay is the application. Set every field, and then call Install.
+type Relay struct {
+	Config   *config.Config
+	Checker  check.Checker
+	Upstream upstream.Dialer
+	Audit    *audit.Log
+	Logger   *slog.Logger
+}
+
+// session is the state of one client connection. The server runs the hooks of
+// a session one after the other, so the state needs no lock.
+type session struct {
+	id         string
+	ip         netip.Addr
+	trusted    bool
+	clientName string
+	rbl        []string
+	rejected   int // the number of refused recipients
+	tx         *transaction
+}
+
+// transaction is the state from MAIL FROM to the end of the message.
+type transaction struct {
+	id      string
+	started time.Time
+	sender  string
+	spf     message.Result
+	rcpts   []string
+	up      *upstream.Transaction
+	// broken is the error that ended the upstream session early.
+	broken error
+}
+
+type sessionKey struct{}
+
+func sessionFrom(ctx context.Context) (*session, error) {
+	s, ok := ctx.Value(sessionKey{}).(*session)
+	if !ok {
+		return nil, errors.New("the context holds no relay session, is another hook replacing it?")
+	}
+	return s, nil
+}
+
+// Install sets the limits, the hooks and the handler of srv.
+func (r *Relay) Install(srv *smtpd.Server) {
+	limits := r.Config.Limits
+	srv.Hostname = r.Config.Hostname
+	srv.WelcomeMessage = r.Config.Greeting
+	srv.Logger = r.Logger
+	srv.MaxConnections = limits.MaxConnections
+	srv.MaxRecipients = limits.MaxRecipients
+	srv.MaxMessageSize = limits.MaxMessageBytes
+	srv.ReadTimeout = limits.ReadTimeout.D()
+	srv.WriteTimeout = limits.WriteTimeout.D()
+	srv.DataTimeout = limits.DataTimeout.D()
+	srv.EnableSMTPUTF8 = true
+
+	allow := func(context.Context, smtpd.Peer) error { return nil }
+	if rl := r.Config.RateLimit; rl.Enabled {
+		allow = middleware.IPAddressRateLimit(rl.PerSecond, rl.Burst)
+	}
+
+	if r.Config.TLS.Require {
+		srv.Use(middleware.RequireTLS())
+	}
+	srv.Use(smtpd.Middleware{
+		CheckConnection: func(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
+			return r.connect(ctx, peer, allow)
+		},
+		CheckSender:    r.mail,
+		CheckRecipient: r.rcpt,
+		Reset: func(ctx context.Context, peer smtpd.Peer) context.Context {
+			r.abort(ctx, peer)
+			return ctx
+		},
+		Disconnect: func(ctx context.Context, peer smtpd.Peer, _ error) { r.abort(ctx, peer) },
+	})
+	srv.Handler = r.deliver
+}
+
+func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.PeerCheck) (context.Context, error) {
+	addr, ok := peer.Addr.(*net.TCPAddr)
+	if !ok {
+		return ctx, fmt.Errorf("the client address %v is not a TCP address", peer.Addr)
+	}
+	ip, ok := netip.AddrFromSlice(addr.IP)
+	if !ok {
+		return ctx, fmt.Errorf("the client address %v holds no IP address", peer.Addr)
+	}
+
+	s := &session{id: rand.Text(), ip: ip.Unmap()}
+	s.trusted = contains(r.Config.Filter.TrustedNetworks, s.ip)
+	ctx = context.WithValue(ctx, sessionKey{}, s)
+
+	if !s.trusted {
+		if err := allow(ctx, peer); err != nil {
+			r.record(ctx, r.event(s, peer, "connection", err))
+			return ctx, err
+		}
+	}
+
+	var err error
+	if s.clientName, err = r.Checker.ReverseName(ctx, s.ip); err != nil {
+		r.Logger.WarnContext(ctx, "the reverse lookup failed, the client gets no name",
+			"session", s.id, "client_ip", s.ip, "error", err)
+	}
+	rbl := r.Config.Filter.RBL
+	if rbl.Action == config.Off || s.trusted {
+		return ctx, nil
+	}
+	if s.rbl, err = r.Checker.Listed(ctx, s.ip, rbl.Zones); err != nil {
+		r.Logger.WarnContext(ctx, "a blocklist lookup failed, that list counts as clean",
+			"session", s.id, "client_ip", s.ip, "error", err)
+	}
+	return ctx, nil
+}
+
+// mail does the SPF check. It refuses nothing: the relay refuses at RCPT TO, so
+// that the audit log holds the recipient as well.
+func (r *Relay) mail(ctx context.Context, peer smtpd.Peer, sender string) (context.Context, error) {
+	s, err := sessionFrom(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	s.tx = &transaction{
+		id:      rand.Text(),
+		started: time.Now(),
+		sender:  sender,
+		spf:     r.Checker.SPF(ctx, s.ip, peer.HeloName, sender),
+	}
+	return ctx, nil
+}
+
+func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context.Context, error) {
+	s, err := sessionFrom(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	if s.tx == nil {
+		return ctx, errors.New("RCPT TO came without a transaction")
+	}
+
+	if err := r.takeRecipient(ctx, s, rcpt); err != nil {
+		s.rejected++
+		e := r.event(s, peer, "recipient", err)
+		e.Recipients = []string{rcpt}
+		r.record(ctx, e)
+		return ctx, err
+	}
+	s.tx.rcpts = append(s.tx.rcpts, rcpt)
+	return ctx, nil
+}
+
+// takeRecipient asks the filters and then Google. Each error is an
+// smtpd.Error.
+func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) error {
+	if s.rejected >= r.Config.Limits.MaxRejectedRecipients {
+		return smtpd.Error{Code: 421, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "Too many refused recipients, closing the connection"}
+	}
+	if err := r.checkEnvelope(s, rcpt); err != nil {
+		return err
+	}
+
+	if s.tx.up == nil && s.tx.broken == nil {
+		up, err := r.Upstream.Begin(ctx, s.tx.sender)
+		if err != nil {
+			r.Logger.WarnContext(ctx, "no upstream took the transaction", "id", s.tx.id, "error", err)
+			return clientError(err)
+		}
+		s.tx.up = up
+	}
+	if s.tx.broken != nil {
+		return clientError(s.tx.broken)
+	}
+
+	err := s.tx.up.Rcpt(rcpt)
+	if err == nil {
+		return nil
+	}
+	var reply *textproto.Error
+	if !errors.As(err, &reply) || reply.Code == 421 {
+		r.Logger.WarnContext(ctx, "the upstream session broke", "id", s.tx.id, "error", err)
+		s.tx.broken = err
+		s.tx.up.Close()
+	}
+	return clientError(err)
+}
+
+// checkEnvelope applies the filters that need no message.
+func (r *Relay) checkEnvelope(s *session, rcpt string) error {
+	f := r.Config.Filter
+	domain := strings.ToLower(message.Domain(rcpt))
+
+	switch {
+	case !containsFold(r.Config.Domains, domain):
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
+	case s.trusted:
+		return nil
+	case contains(f.BlockedNetworks, s.ip):
+		return blocked("The network of " + s.ip.String() + " is blocked here")
+	case matchesAddress(f.BlockedSenders, s.tx.sender):
+		return blocked("The sender is blocked here")
+	case matchesAddress(f.BlockedRecipients, rcpt):
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The recipient takes no mail"}
+	case f.RBL.Action == config.Reject && len(s.rbl) > 0:
+		return blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(s.rbl, ", ")))
+	case f.NoReverseDNS == config.Reject && s.clientName == "":
+		return blocked(fmt.Sprintf("The address %s has no reverse name that resolves back to it, add a PTR record", s.ip))
+	case f.SPF == config.Reject && s.tx.spf.Result == check.Fail:
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 23}, Message: fmt.Sprintf("The SPF record of %s does not permit %s", s.tx.spf.Domain, s.ip)}
+	case f.SPF == config.Reject && s.tx.spf.Result == check.TempError:
+		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 24}, Message: "The lookup of the SPF record of " + s.tx.spf.Domain + " failed"}
+	}
+	return nil
+}
+
+func blocked(msg string) smtpd.Error {
+	return smtpd.Error{Code: 554, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: msg}
+}
+
+// abort ends a transaction that got no message.
+func (r *Relay) abort(ctx context.Context, peer smtpd.Peer) {
+	s, err := sessionFrom(ctx)
+	if err != nil || s.tx == nil {
+		return // a connection that ended before MAIL FROM
+	}
+	tx := s.tx
+	if tx.up != nil {
+		tx.up.Close()
+	}
+	if len(tx.rcpts) > 0 {
+		e := r.event(s, peer, "message", nil)
+		e.Action = audit.Aborted
+		r.record(ctx, e)
+	}
+	s.tx = nil
+}
+
+// event starts an audit event for the state of the session. A nil err means
+// that the relay took what the client sent.
+func (r *Relay) event(s *session, peer smtpd.Peer, stage string, err error) audit.Event {
+	e := audit.Event{
+		Time:       time.Now().UTC(),
+		Stage:      stage,
+		Action:     audit.Accepted,
+		Session:    s.id,
+		ClientIP:   s.ip.String(),
+		ClientName: s.clientName,
+		Helo:       peer.HeloName,
+		RBL:        s.rbl,
+	}
+	if peer.TLS != nil {
+		e.TLS = tls.VersionName(peer.TLS.Version)
+	}
+	if s.tx != nil {
+		e.ID = s.tx.id
+		e.Sender = s.tx.sender
+		e.Recipients = s.tx.rcpts
+		e.SPF = s.tx.spf.Result
+		e.DurationMS = time.Since(s.tx.started).Milliseconds()
+	}
+	if err != nil {
+		e.Action = actionFor(err)
+		e.Error = err.Error()
+	}
+	return e
+}
+
+func actionFor(err error) audit.Action {
+	var reply smtpd.Error
+	switch {
+	case !errors.As(err, &reply):
+		return audit.Failed
+	case reply.Code >= 500:
+		return audit.Rejected
+	default:
+		return audit.Deferred
+	}
+}
+
+// record writes e to the audit log. The client already has its answer from
+// Google at that point, so a fault here goes to the operational log only.
+func (r *Relay) record(ctx context.Context, e audit.Event) {
+	if err := r.Audit.Write(e); err != nil {
+		r.Logger.ErrorContext(ctx, "the audit log lost an event",
+			"session", e.Session, "id", e.ID, "stage", e.Stage, "action", e.Action, "error", err)
+	}
+}
+
+// enhancedPrefix matches the status code of RFC 3463 at the start of a line.
+var enhancedPrefix = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3})\s+`)
+
+// clientError returns the reply for the client: the answer of Google, or a
+// temporary error if there is none.
+func clientError(err error) smtpd.Error {
+	var reply *textproto.Error
+	if !errors.As(err, &reply) || reply.Code < 400 || reply.Code > 599 {
+		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 4, 1}, Message: "The connection to the mailbox server failed, the message is not delivered"}
+	}
+
+	out := smtpd.Error{Code: reply.Code}
+	// 421 closes the upstream session, which the client knows nothing about.
+	if out.Code == 421 {
+		out.Code = 451
+	}
+	lines := strings.Split(reply.Msg, "\n")
+	for i, line := range lines {
+		if m := enhancedPrefix.FindStringSubmatch(line); m != nil {
+			// The pattern permits only short numbers, so Sscan reads them.
+			_, _ = fmt.Sscan(m[1]+" "+m[2]+" "+m[3], &out.Enhanced[0], &out.Enhanced[1], &out.Enhanced[2])
+			line = line[len(m[0]):]
+		}
+		lines[i] = strings.TrimSpace(line)
+	}
+	// RFC 5321 limits a reply line to 512 octets.
+	out.Message = truncate(strings.Join(lines, " "), 480)
+	return out
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+func contains(networks []netip.Prefix, ip netip.Addr) bool {
+	for _, n := range networks {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesAddress reports whether the list holds addr, its domain or a parent
+// of its domain.
+func matchesAddress(list []string, addr string) bool {
+	addr = strings.ToLower(addr)
+	domain := message.Domain(addr)
+	for _, entry := range list {
+		if strings.Contains(entry, "@") {
+			if entry == addr {
+				return true
+			}
+			continue
+		}
+		if domain == entry || strings.HasSuffix(domain, "."+entry) {
+			return true
+		}
+	}
+	return false
+}

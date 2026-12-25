@@ -1,0 +1,200 @@
+# google-workspace-relay
+
+An MX server that stands in front of Google Workspace. It filters the incoming mail of your domains, writes an audit log, and relays the rest to Google.
+
+```mermaid
+flowchart LR
+    sender["Sender"] -->|"port 25"| relay["google-workspace-relay"]
+    relay -->|"STARTTLS"| google["smtp.google.com"]
+    google --> gmail["Gmail"]
+    relay --> audit["Audit log"]
+```
+
+- Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit.
+- Each filter can reject a message, tag it as spam, or be off.
+- The audit log has one line of JSON for each decision.
+- One static binary and one JSON file. There is no database and no queue.
+
+It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to Google.
+
+## How it works
+
+The relay opens a transaction with Google while the sender waits. The sender gets the answer of Google to each recipient and to the message. As a result, the relay never holds a message that it accepted, and it never sends a bounce. If Google is not reachable, the sender gets a temporary error and tries again later.
+
+The relay does not change the fields and the body that a DKIM signature covers. It adds these fields at the top:
+
+| Field | Purpose |
+|---|---|
+| `Received` | Holds the address of the sender. Gmail reads it and does its SPF check on that address. |
+| `Authentication-Results` | The results of the reverse DNS, SPF, DKIM and DMARC checks. |
+| `Received-SPF` | The SPF result with its inputs. |
+| `X-Workspace-Relay-Verdict` | `clean`, or `spam` with the reasons. Gmail can match this field. |
+
+The relay removes incoming fields that start with its own prefix. It also removes an `Authentication-Results` field that carries its own name. A sender can thus not forge them.
+
+### Why the relay checks DMARC
+
+[The documentation of Google](https://knowledge.workspace.google.com/admin/gmail/advanced/set-up-an-inbound-mail-gateway) says that Gmail does not enforce the DMARC policy of the sender for mail from an inbound gateway. Without a check in the relay, a policy of `p=reject` on your own domain stops protecting your users. The relay therefore enforces DMARC by default.
+
+## Requirements
+
+- A host with a static public IP address and a reverse DNS name.
+- Port 25 open in both directions. Many hosting providers block outgoing connections to port 25.
+- A TLS certificate for the name of the host.
+- Administrator access to Google Workspace, and to the DNS of the domain.
+
+## Installation
+
+1. Build the binary and install it.
+
+   ```sh
+   go install github.com/chrj/google-workspace-relay/cmd/google-workspace-relay@latest
+   sudo install "$(go env GOPATH)/bin/google-workspace-relay" /usr/local/bin/
+   ```
+
+2. Copy `config.example.json` to `/etc/google-workspace-relay/config.json`. Set `hostname`, `greeting` and `domains`.
+3. Copy `deploy/google-workspace-relay.service` to `/etc/systemd/system/`. Set the two certificate paths.
+4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/google-workspace-relay`.
+5. Start the relay.
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now google-workspace-relay
+   ```
+
+6. Make sure that the host can reach Google. Do this while the service runs, because systemd gives the certificate only to a running service.
+
+   ```sh
+   sudo google-workspace-relay -check
+   ```
+
+The relay reads the certificate at the start. Restart it after each renewal. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
+
+```sh
+systemctl restart google-workspace-relay
+```
+
+## Move your mail to the relay
+
+Do these steps in this order. Mail continues to arrive during the move.
+
+1. In the Google Admin console, open **Apps > Google Workspace > Gmail > Spam, Phishing and Malware**. Edit **Inbound gateway**.
+2. Add the public IP addresses of the relay, IPv4 and IPv6.
+3. Select **Automatically detect external IP**.
+4. Select **Require TLS for connections from the email gateways listed above**.
+5. Under **Message tagging**, enter `^X-Workspace-Relay-Verdict: spam` as the regular expression. Gmail then puts tagged messages in the spam folder.
+6. Do not select **Reject all mail not from gateway IPs** yet.
+7. Wait for the change. Google says that it can take 24 hours.
+8. If the domain has an MTA-STS policy, add the name of the relay to it.
+9. Send a test message directly to the relay. Then read its header in Gmail with **Show original**.
+10. Change the MX record of the domain to the relay. Remove the MX records of Google.
+11. Wait until the TTL of the old MX records ends. Then select **Reject all mail not from gateway IPs**.
+
+CAUTION: Do step 11. Without it, a sender can connect directly to Google and avoid each filter of the relay.
+
+CAUTION: Do not keep Google as a second MX. Spammers often use the MX with the lowest priority. If the relay is down, other servers keep their mail and try again, usually for some days.
+
+The default configuration rejects only mail that fails DMARC with `p=reject`. The other filters tag the message. Read the audit log for some days before you set them to `reject`.
+
+## Configuration
+
+The configuration is one JSON file. The default path is `/etc/google-workspace-relay/config.json`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
+
+| Key | Default | Description |
+|---|---|---|
+| `listen` | `:25` | Address to listen on. |
+| `hostname` | | Name of the MX host. The greeting, EHLO and the added fields use it. |
+| `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
+| `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
+| `spool_dir` | system default | Directory for the message that is in transfer. |
+| `shutdown_timeout` | `30s` | Time that open sessions get at a stop. |
+| `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
+| `log.format` | `text` | `text` or `json`. |
+| `audit.file` | `-` | Path of the audit log. `-` is the standard output. |
+| `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
+| `tls.min_version` | `1.2` | `1.2` or `1.3`. |
+| `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
+| `upstream.addresses` | `["smtp.google.com:25"]` | Servers of Google. The relay tries them in order. |
+| `upstream.require_tls` | `true` | Refuse an upstream without STARTTLS. The relay always validates the certificate if there is one. |
+| `upstream.connect_timeout` | `15s` | Time for a connection. |
+| `upstream.command_timeout` | `1m` | Time for each command. |
+| `upstream.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. |
+| `dns.server` | system default | `host:port` of a resolver. |
+| `dns.timeout` | `10s` | Time for each check, with all of its lookups. |
+| `limits.max_connections` | `100` | Open connections. |
+| `limits.max_recipients` | `100` | Recipients of one message. |
+| `limits.max_rejected_recipients` | `10` | Refused recipients before the relay closes the session. |
+| `limits.max_message_bytes` | `52428800` | Size of a message. |
+| `limits.max_header_bytes` | `524288` | Size of a header. |
+| `limits.max_hops` | `100` | `Received` fields in a message. More of them mean a mail loop. |
+| `limits.max_dkim_signatures` | `10` | Signatures to check in one message. |
+| `limits.read_timeout`, `limits.write_timeout` | `1m` | Time to wait for the sender. |
+| `limits.data_timeout` | `10m` | Time for the sender to send a message. |
+| `rate_limit.enabled` | `true` | Limit the connections of each IPv4 address and each IPv6 /64. |
+| `rate_limit.per_second`, `rate_limit.burst` | `1`, `20` | Connections each second, and the size of a burst. |
+| `headers.prefix` | `X-Workspace-Relay-` | Start of the names of the fields of the relay. |
+| `headers.authentication_results`, `headers.received_spf`, `headers.verdict` | `true` | Add the field. The relay always adds `Received`. |
+| `filter.*` | | See [Filters](#filters). |
+
+### Filters
+
+The action of a filter is `off`, `tag` or `reject`. `tag` relays the message with the verdict `spam`.
+
+| Key | Default | Description |
+|---|---|---|
+| `filter.dmarc` | `reject` | `reject` obeys the policy of the domain in `From`: `p=reject` rejects, and `p=quarantine` tags. `tag` tags in both cases. |
+| `filter.spf` | `tag` | Matches the SPF result `fail`. `tag` does not apply if DMARC passes, because a forwarder breaks SPF. |
+| `filter.rbl.zones`, `filter.rbl.action` | none, `tag` | DNS blocklists for the address of the sender, for example `zen.spamhaus.org`. |
+| `filter.no_reverse_dns` | `off` | Matches an address without a reverse name that resolves back to it. |
+| `filter.malformed` | `tag` | Matches a header that is not valid, and one without exactly one author domain. |
+| `filter.blocked_senders` | `[]` | Addresses and domains of the envelope sender to reject. A domain also matches its subdomains. |
+| `filter.blocked_recipients` | `[]` | Addresses and domains to reject as recipients. |
+| `filter.blocked_networks` | `[]` | Networks to reject, such as `192.0.2.0/24`. |
+| `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limit. They can still send only to `domains`. |
+| `filter.header_rules` | `[]` | Rules with `header`, `pattern` and `action`. `pattern` is a [Go regular expression](https://pkg.go.dev/regexp/syntax) for the decoded value. |
+
+Large public DNS resolvers do not work with many blocklists. Spamhaus, for example, refuses their queries. The relay reads such a refusal as "not listed" and writes a warning to the log. Run a resolver on the host, or set `dns.server`.
+
+If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM lookup that can change a DMARC rejection gives the sender a temporary error. An SPF lookup does the same if `filter.spf` is `reject`.
+
+## Audit log
+
+Each line is a JSON object. `stage` is `connection`, `recipient` or `message`. `action` is one of these values:
+
+| Action | Meaning |
+|---|---|
+| `accepted` | Google took the message. |
+| `rejected` | The sender got a permanent error. |
+| `deferred` | The sender got a temporary error. |
+| `failed` | The message did not arrive whole, or the relay had an internal error. |
+| `aborted` | The sender stopped before the message. |
+
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. It also holds the reply of Google. `id` is the same value as in the `Received` field.
+
+This command shows what the relay rejected:
+
+```sh
+jq -c 'select(.action == "rejected") | {time, client_ip, sender, recipients, error}' audit.jsonl
+```
+
+The audit log holds no subject and no content. It does hold e-mail addresses and IP addresses, which are personal data in many countries.
+
+## Limits
+
+- The relay is for incoming mail only. Send outgoing mail directly through Google.
+- The relay takes a `BINARYMIME` message only if it consists of whole lines, because Google does not offer `BINARYMIME`.
+- The relay writes no ARC headers.
+
+## Development
+
+```sh
+make build
+make test
+make lint
+```
+
+The tests need no network. They run the relay between a test client and a test server that stands for Google.
+
+## License
+
+[MIT](LICENSE)

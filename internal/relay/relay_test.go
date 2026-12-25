@@ -1,0 +1,539 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/textproto"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chrj/smtpd/v2"
+	"github.com/chrj/smtpd/v2/smtptest"
+	"github.com/emersion/go-msgauth/dkim"
+
+	"github.com/chrj/google-workspace-relay/internal/audit"
+	"github.com/chrj/google-workspace-relay/internal/check"
+	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/google-workspace-relay/internal/dnstest"
+	"github.com/chrj/google-workspace-relay/internal/upstream"
+)
+
+const good = "From: a@example.net\r\nMessage-ID: <1@example.net>\r\nSubject: hello\r\n\r\n.dot line\r\nbody\r\n"
+
+// world is a relay between a client at 192.0.2.7 and a server that stands for
+// Google.
+type world struct {
+	t      *testing.T
+	google *smtptest.Server
+	mail   *smtptest.Recorder
+	relay  *smtptest.Server
+	audit  *bytes.Buffer
+}
+
+type options struct {
+	config func(*config.Config)
+	dns    func(*dnstest.Resolver)
+	faults []smtptest.Fault
+}
+
+func newWorld(t *testing.T, o options) *world {
+	t.Helper()
+	w := &world{t: t, mail: &smtptest.Recorder{}, audit: &bytes.Buffer{}}
+
+	w.google = smtptest.NewUnstartedServer(w.mail.Handler)
+	if len(o.faults) > 0 {
+		w.google.Config.Use(smtptest.Inject(o.faults...))
+	}
+	w.google.StartSTARTTLS()
+	t.Cleanup(w.google.Close)
+
+	cfg, err := config.Parse(strings.NewReader(`{
+		"hostname": "mx.example.com",
+		"domains": ["example.com"],
+		"upstream": {"addresses": ["` + w.google.Addr + `"]},
+		"filter": {"rbl": {"zones": ["bl.example"]}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SpoolDir = t.TempDir()
+	if o.config != nil {
+		o.config(cfg)
+	}
+
+	dns := dnstest.Resolver{
+		PTR: map[string][]string{"192.0.2.7": {"out.example.net."}},
+		IP:  map[string][]string{"out.example.net": {"192.0.2.7"}},
+		TXT: map[string][]string{
+			"example.net":        {"v=spf1 ip4:192.0.2.7 -all"},
+			"forwarded.example":  {"v=spf1 -all"},
+			"_dmarc.example.com": {"v=DMARC1; p=reject"},
+		},
+	}
+	if o.dns != nil {
+		o.dns(&dns)
+	}
+
+	r := &Relay{
+		Config:   cfg,
+		Checker:  check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
+		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.google.ClientTLSConfig()},
+		Audit:    audit.New(w.audit),
+		Logger:   slog.New(slog.DiscardHandler),
+	}
+	w.relay = smtptest.NewUnstartedPipeServer(nil)
+	w.relay.PeerAddr = &net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 40000}
+	r.Install(w.relay.Config)
+	w.relay.StartSTARTTLS()
+	t.Cleanup(w.relay.Close)
+	return w
+}
+
+// send runs one transaction and returns the reply code: 250, or the code of
+// the first error.
+func (w *world) send(from, to, msg string) int {
+	w.t.Helper()
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+	return code(w.t, smtptest.Send(c, from, []string{to}, msg))
+}
+
+// received returns the messages that Google got. The recorder keeps them with
+// LF, and received puts the CRLF of the wire back.
+func (w *world) received() []smtptest.Message {
+	msgs := w.mail.Messages()
+	for i := range msgs {
+		msgs[i].Data = bytes.ReplaceAll(msgs[i].Data, []byte("\n"), []byte("\r\n"))
+	}
+	return msgs
+}
+
+func code(t *testing.T, err error) int {
+	t.Helper()
+	if err == nil {
+		return 250
+	}
+	var reply *textproto.Error
+	if !errors.As(err, &reply) {
+		t.Fatalf("got the error %v, want an SMTP reply", err)
+	}
+	return reply.Code
+}
+
+// events closes the relay, so that every session ended, and reads the log.
+func (w *world) events() []audit.Event {
+	w.t.Helper()
+	w.relay.Close()
+	var events []audit.Event
+	dec := json.NewDecoder(w.audit)
+	for dec.More() {
+		var e audit.Event
+		if err := dec.Decode(&e); err != nil {
+			w.t.Fatal(err)
+		}
+		events = append(events, e)
+	}
+	return events
+}
+
+func TestRelaysAGoodMessage(t *testing.T) {
+	w := newWorld(t, options{})
+	if got := w.send("a@example.net", "user@example.com", good); got != 250 {
+		t.Fatalf("got %d, want 250", got)
+	}
+
+	msgs := w.received()
+	if len(msgs) != 1 {
+		t.Fatalf("Google got %d messages, want 1", len(msgs))
+	}
+	m := msgs[0]
+	if m.Sender != "a@example.net" || m.Recipients[0] != "user@example.com" || m.Peer.TLS == nil || m.Peer.HeloName != "mx.example.com" {
+		t.Errorf("wrong envelope: %+v", m)
+	}
+	data := string(m.Data)
+	if !strings.HasSuffix(data, good) {
+		t.Errorf("the message changed:\n%s", data)
+	}
+	for _, want := range []string{
+		"(out.example.net [192.0.2.7])\r\n\tby mx.example.com with UTF8SMTPS id ",
+		"for <user@example.com>;",
+		"X-Workspace-Relay-Verdict: clean\r\n",
+		"spf=pass smtp.mailfrom=example.net;",
+		"Received-SPF: pass client-ip=192.0.2.7;",
+	} {
+		if !strings.Contains(data, want) {
+			t.Errorf("%q is missing in:\n%s", want, data)
+		}
+	}
+
+	events := w.events()
+	if len(events) != 1 {
+		t.Fatalf("got %d audit events, want 1: %+v", len(events), events)
+	}
+	e := events[0]
+	if e.Action != "accepted" || e.ClientIP != "192.0.2.7" || e.MessageID != "<1@example.net>" ||
+		e.Bytes != int64(len(good)) || e.Verdict != "clean" || !strings.HasPrefix(e.UpstreamReply, "250 ") || len(e.SHA256) != 64 {
+		t.Errorf("wrong audit event: %+v", e)
+	}
+	if !strings.Contains(data, "id "+e.ID) {
+		t.Errorf("the Received field does not hold the ID %s of the audit event", e.ID)
+	}
+}
+
+func TestIsNoOpenRelay(t *testing.T) {
+	for _, to := range []string{"user@example.org", "user@sub.example.com", "user@example.com.evil.net", `"user@example.com"@example.org`} {
+		t.Run(to, func(t *testing.T) {
+			w := newWorld(t, options{config: func(c *config.Config) {
+				c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+			}})
+			if got := w.send("a@example.net", to, good); got != 550 {
+				t.Errorf("got %d, want 550", got)
+			}
+			if n := len(w.google.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with Google, want 0", n)
+			}
+			if e := w.events(); len(e) != 1 || e[0].Action != "rejected" || e[0].Recipients[0] != to {
+				t.Errorf("wrong audit events: %+v", e)
+			}
+		})
+	}
+}
+
+func TestFilters(t *testing.T) {
+	listed := func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} }
+	forged := strings.Replace(good, "a@example.net", "ceo@example.com", 1)
+	rule := func(action config.Action) func(*config.Config) {
+		return func(c *config.Config) {
+			c.Filter.HeaderRules = []config.HeaderRule{{Header: "Subject", Pattern: regexp.MustCompile("(?i)HELLO"), Action: action}}
+		}
+	}
+	quarantine := func(r *dnstest.Resolver) { r.TXT["_dmarc.example.com"] = []string{"v=DMARC1; p=quarantine"} }
+
+	tests := map[string]struct {
+		options options
+		from    string
+		msg     string
+		code    int
+		verdict string
+	}{
+		"forged From, p=reject":     {options{}, "a@example.net", forged, 550, ""},
+		"forged From, p=quarantine": {options{dns: quarantine}, "a@example.net", forged, 250, "spam (dmarc=fail)"},
+		"forged From, tag only":     {options{config: func(c *config.Config) { c.Filter.DMARC = config.Tag }}, "a@example.net", forged, 250, "spam (dmarc=fail)"},
+		"forged From, off":          {options{config: func(c *config.Config) { c.Filter.DMARC = config.Off }}, "a@example.net", forged, 250, "clean"},
+		"SPF lookup fault defers":   {options{dns: func(r *dnstest.Resolver) { r.Broken = map[string]bool{"example.com": true} }}, "a@example.com", forged, 451, ""},
+		"SPF fail":                  {options{}, "a@forwarded.example", good, 250, "spam (spf=fail)"},
+		"SPF fail, reject":          {options{config: func(c *config.Config) { c.Filter.SPF = config.Reject }}, "a@forwarded.example", good, 550, ""},
+		"listed":                    {options{dns: listed}, "a@example.net", good, 250, "spam (rbl=bl.example)"},
+		"listed, reject":            {options{dns: listed, config: func(c *config.Config) { c.Filter.RBL.Action = config.Reject }}, "a@example.net", good, 554, ""},
+		"listed, trusted": {options{dns: listed, config: func(c *config.Config) {
+			c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.7/32")}
+		}}, "a@example.net", good, 250, "clean"},
+		"blocked network": {options{config: func(c *config.Config) {
+			c.Filter.BlockedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+		}}, "a@example.net", good, 554, ""},
+		"blocked sender domain":      {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"net"} }}, "a@Example.net", good, 554, ""},
+		"blocked sender, no match":   {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"ample.net", "b@example.net"} }}, "a@example.net", good, 250, "clean"},
+		"blocked recipient":          {options{config: func(c *config.Config) { c.Filter.BlockedRecipients = []string{"user@example.com"} }}, "a@example.net", good, 550, ""},
+		"no reverse name":            {options{dns: func(r *dnstest.Resolver) { r.PTR = nil }, config: func(c *config.Config) { c.Filter.NoReverseDNS = config.Reject }}, "a@example.net", good, 554, ""},
+		"header rule, tag":           {options{config: rule(config.Tag)}, "a@example.net", good, 250, "spam (header=Subject)"},
+		"header rule, reject":        {options{config: rule(config.Reject)}, "a@example.net", good, 550, ""},
+		"two From fields":            {options{}, "a@example.net", "From: x@example.org\r\n" + good, 250, "spam (malformed)"},
+		"two From fields, reject":    {options{config: func(c *config.Config) { c.Filter.Malformed = config.Reject }}, "a@example.net", "From: x@example.org\r\n" + good, 550, ""},
+		"mail loop":                  {options{}, "a@example.net", strings.Repeat("Received: x\r\n", 101) + good, 554, ""},
+		"message too large":          {options{config: func(c *config.Config) { c.Limits.MaxMessageBytes = 50 }}, "a@example.net", good, 552, ""},
+		"header too large":           {options{config: func(c *config.Config) { c.Limits.MaxHeaderBytes = 50 }}, "a@example.net", good, 552, ""},
+		"null sender with HELO name": {options{}, "", good, 250, "clean"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, tt.options)
+			if got := w.send(tt.from, "user@example.com", tt.msg); got != tt.code {
+				t.Fatalf("got %d, want %d", got, tt.code)
+			}
+
+			msgs := w.received()
+			if tt.verdict == "" {
+				if len(msgs) != 0 {
+					t.Errorf("Google got a message that the relay refused:\n%s", msgs[0].Data)
+				}
+				if e := w.events(); len(e) == 0 || e[0].Action == "accepted" || e[0].Error == "" {
+					t.Errorf("wrong audit events: %+v", e)
+				}
+				return
+			}
+			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-Workspace-Relay-Verdict: "+tt.verdict+"\r\n") {
+				t.Errorf("want one message with the verdict %q, got %d:\n%+v", tt.verdict, len(msgs), msgs)
+			}
+		})
+	}
+}
+
+// A mailing list or a forwarder breaks SPF, and the DKIM signature stays good.
+func TestDKIMSurvivesTheRelay(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed bytes.Buffer
+	msg := strings.Replace(good, "a@example.net", "ceo@example.com", 1)
+	if err := dkim.Sign(&signed, strings.NewReader(msg), &dkim.SignOptions{Domain: "example.com", Selector: "s", Signer: key}); err != nil {
+		t.Fatal(err)
+	}
+	record := "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(pub)
+	w := newWorld(t, options{dns: func(r *dnstest.Resolver) { r.TXT["s._domainkey.example.com"] = []string{record} }})
+
+	if got := w.send("a@forwarded.example", "user@example.com", signed.String()); got != 250 {
+		t.Fatalf("got %d, want 250", got)
+	}
+	data := w.received()[0].Data
+	if !strings.Contains(string(data), "dmarc=pass header.from=example.com") || !strings.Contains(string(data), "Verdict: clean") {
+		t.Errorf("wrong results:\n%s", data)
+	}
+
+	results, err := dkim.VerifyWithOptions(bytes.NewReader(data), &dkim.VerifyOptions{
+		LookupTXT: func(string) ([]string, error) { return []string{record}, nil },
+	})
+	if err != nil || len(results) != 1 || results[0].Err != nil {
+		t.Errorf("Google cannot validate the signature: %+v, %v", results, err)
+	}
+}
+
+func TestGivesTheAnswerOfGoogle(t *testing.T) {
+	unknown := smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "No such user"}
+	busy := smtpd.Error{Code: 421, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "Try later"}
+	tests := map[string]struct {
+		fault smtptest.Fault
+		code  int
+	}{
+		"unknown recipient": {smtptest.Fault{At: smtptest.AtRcpt, Reply: unknown}, 550},
+		"refused message":   {smtptest.Fault{At: smtptest.AtMessage, Reply: smtpd.Error{Code: 552, Message: "Too large"}}, 552},
+		"busy at RCPT":      {smtptest.Fault{At: smtptest.AtRcpt, Reply: busy}, 451},
+		"busy at the start": {smtptest.Fault{At: smtptest.AtConnect, Reply: smtpd.Error{Code: 554, Message: "No"}}, 451},
+		"lost connection":   {smtptest.Fault{At: smtptest.AtMessage, Reply: smtpd.ErrDropConnection}, 451},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{faults: []smtptest.Fault{tt.fault}})
+			if got := w.send("a@example.net", "user@example.com", good); got != tt.code {
+				t.Errorf("got %d, want %d", got, tt.code)
+			}
+			if e := w.events(); len(e) == 0 || e[0].Action == "accepted" {
+				t.Errorf("wrong audit events: %+v", e)
+			}
+		})
+	}
+}
+
+func TestOneBadRecipientKeepsTheOthers(t *testing.T) {
+	w := newWorld(t, options{faults: []smtptest.Fault{{
+		At: smtptest.AtRcpt, Addr: "bad@example.com",
+		Reply: smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "No such user"},
+	}}})
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+
+	if err := c.Mail("a@example.net"); err != nil {
+		t.Fatal(err)
+	}
+	var reply *textproto.Error
+	if err := c.Rcpt("bad@example.com"); !errors.As(err, &reply) || reply.Code != 550 || reply.Msg != "5.1.1 No such user" {
+		t.Errorf("got %v, want 550 5.1.1 No such user", err)
+	}
+	for _, to := range []string{"one@example.com", "two@example.com"} {
+		if err := c.Rcpt(to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wc, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wc.Write([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	if err := wc.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := w.received()[0]
+	if strings.Join(m.Recipients, " ") != "one@example.com two@example.com" {
+		t.Errorf("got the recipients %v", m.Recipients)
+	}
+	if strings.Contains(string(m.Data), "two@example.com") {
+		t.Error("the header shows a recipient to the others")
+	}
+}
+
+func TestUpstreamWithoutTLS(t *testing.T) {
+	plain := smtptest.NewServer((&smtptest.Recorder{}).Handler)
+	defer plain.Close()
+	for require, want := range map[bool]int{true: 451, false: 250} {
+		w := newWorld(t, options{config: func(c *config.Config) {
+			c.Upstream.Addresses = []string{plain.Addr}
+			c.Upstream.RequireTLS = require
+		}})
+		if got := w.send("a@example.net", "user@example.com", good); got != want {
+			t.Errorf("require_tls %t: got %d, want %d", require, got, want)
+		}
+	}
+}
+
+func TestTriesTheNextUpstream(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) {
+		c.Upstream.Addresses = append([]string{"127.0.0.1:1"}, c.Upstream.Addresses...)
+	}})
+	if got := w.send("a@example.net", "user@example.com", good); got != 250 {
+		t.Errorf("got %d, want 250", got)
+	}
+}
+
+func TestClosesASessionThatGuessesRecipients(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) { c.Limits.MaxRejectedRecipients = 2 }})
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+	if err := c.Mail("a@example.net"); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{550, 550, 421} {
+		if got := code(t, c.Rcpt("user@example.org")); got != want {
+			t.Errorf("recipient %d: got %d, want %d", i, got, want)
+		}
+	}
+	if err := c.Noop(); err == nil {
+		t.Error("the session is still open")
+	}
+}
+
+func TestRequireTLS(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) { c.TLS.Require = true }})
+	conn, err := w.relay.DialContext(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := textproto.NewConn(conn)
+	defer func() { _ = c.Close() }()
+	if _, _, err := c.ReadResponse(220); err != nil {
+		t.Fatal(err)
+	}
+	if err := smtptest.Cmd(c, 250, "EHLO client.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	if err := smtptest.Cmd(c, 530, "MAIL FROM:<a@example.net>"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) { c.RateLimit.PerSecond, c.RateLimit.Burst = 0.0001, 1 }})
+	c := w.relay.Dial()
+	if err := c.Mail("a@example.net"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("user@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Quit(); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := w.relay.DialContext(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := textproto.NewConn(conn)
+	if _, _, err := second.ReadResponse(450); err != nil {
+		t.Error(err)
+	}
+	_ = second.Close()
+
+	got := map[string]audit.Action{}
+	for _, e := range w.events() {
+		got[e.Stage] = e.Action
+	}
+	if len(got) != 2 || got["message"] != "aborted" || got["connection"] != "deferred" {
+		t.Errorf("wrong audit events: %v", got)
+	}
+}
+
+func TestBinaryMessage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		msg  string
+		code int
+	}{
+		"with lines": {good, 250},
+		"with a NUL": {good + "\x00\r\n", 554},
+		"bare LF":    {good + "a\nb\r\n", 554},
+		"no end":     {good + "tail", 554},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{})
+			c := w.relay.Dial()
+			defer func() { _ = c.Close() }()
+			for _, cmd := range []string{"MAIL FROM:<a@example.net> BODY=BINARYMIME", "RCPT TO:<user@example.com>"} {
+				if err := smtptest.Cmd(c.Text, 250, "%s", cmd); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.Text.PrintfLine("BDAT %d LAST", len(tt.msg)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Text.W.WriteString(tt.msg); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Text.W.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _ := c.Text.ReadResponse(0); got != tt.code {
+				t.Errorf("got %d, want %d", got, tt.code)
+			}
+		})
+	}
+}
+
+// A client that goes away in the middle of a message must not leave a cut
+// message in a mailbox.
+func TestDropsAnIncompleteMessage(t *testing.T) {
+	w := newWorld(t, options{})
+	c := w.relay.Dial()
+	if err := c.Mail("a@example.net"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("user@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	wc, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wc.Write([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Text.W.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+
+	if e := w.events(); len(e) != 1 || e[0].Action != "failed" {
+		t.Errorf("wrong audit events: %+v", e)
+	}
+	if n := len(w.received()); n != 0 {
+		t.Errorf("Google got %d messages, want 0", n)
+	}
+}
+
+func TestClientErrorJoinsTheLinesOfGoogle(t *testing.T) {
+	got := clientError(&textproto.Error{Code: 550, Msg: "5.1.1 The account does not exist.\n5.1.1 Try again, see\n5.1.1  https://example.com x1 - gsmtp"})
+	want := smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The account does not exist. Try again, see https://example.com x1 - gsmtp"}
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
