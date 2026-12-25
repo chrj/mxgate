@@ -12,7 +12,7 @@ flowchart LR
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit.
 - Each filter can reject a message, tag it as spam, or be off.
-- The audit log has one line of JSON for each decision.
+- The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - One static binary and one JSON file. There is no database and no queue.
 
 It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to Google.
@@ -111,6 +111,7 @@ The configuration is one JSON file. The default path is `/etc/google-workspace-r
 | `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
 | `log.format` | `text` | `text` or `json`. |
 | `audit.file` | `-` | Path of the audit log. `-` is the standard output. |
+| `audit.format` | `json` | `text` or `json`. |
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
@@ -159,7 +160,7 @@ If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM
 
 ## Audit log
 
-Each line is a JSON object. `stage` is `connection`, `recipient` or `message`. `action` is one of these values:
+Each line is one record of `log/slog`, by default as a JSON object. `msg` holds the stage and the action, for example `message accepted`. `stage` is `connection`, `recipient` or `message`. `action` is one of these values:
 
 | Action | Meaning |
 |---|---|

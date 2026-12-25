@@ -78,7 +78,8 @@ type Log struct {
 
 // Audit configures the audit log. The file "-" is the standard output.
 type Audit struct {
-	File string `json:"file"`
+	File   string `json:"file"`
+	Format string `json:"format"` // text or json
 }
 
 // TLS configures STARTTLS for the clients. Without a certificate, the relay
@@ -205,7 +206,7 @@ func defaults() *Config {
 		Listen:          ":25",
 		ShutdownTimeout: Duration(30 * time.Second),
 		Log:             Log{Level: slog.LevelInfo, Format: "text"},
-		Audit:           Audit{File: "-"},
+		Audit:           Audit{File: "-", Format: "json"},
 		TLS:             TLS{MinVersion: "1.2"},
 		Upstream: Upstream{
 			Addresses:      []string{"smtp.google.com:25"},
@@ -281,8 +282,10 @@ func (c *Config) validate() error {
 			return fmt.Errorf("domains: %q is not a domain, write it as example.com", d)
 		}
 	}
-	if c.Log.Format != "text" && c.Log.Format != "json" {
-		return fmt.Errorf("log.format is %q, use text or json", c.Log.Format)
+	for key, format := range map[string]string{"log.format": c.Log.Format, "audit.format": c.Audit.Format} {
+		if format != "text" && format != "json" {
+			return fmt.Errorf("%s is %q, use text or json", key, format)
+		}
 	}
 	if c.Audit.File == "" {
 		return errors.New("audit.file must be a path, or - for the standard output")

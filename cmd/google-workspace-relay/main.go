@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/chrj/smtpd/v2"
@@ -72,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	logger := newLogger(cfg.Log, stderr)
+	logger := slog.New(newHandler(cfg.Log.Format, stderr, cfg.Log.Level))
 	if tlsConfig == nil {
 		logger.Warn("tls.cert_file is not set, so the relay takes mail without encryption")
 	}
@@ -80,15 +81,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dialer upstream.Dialer, logger *slog.Logger) error {
-	auditLog, closeAudit, err := audit.Open(cfg.Audit.File)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := closeAudit(); err != nil {
-			logger.Error("the audit log did not close", "file", cfg.Audit.File, "error", err)
+	auditOut := os.Stdout
+	if cfg.Audit.File != "-" {
+		f, err := os.OpenFile(filepath.Clean(cfg.Audit.File), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("open the audit log of audit.file: %w", err)
 		}
-	}()
+		defer func() {
+			if err := f.Close(); err != nil {
+				logger.Error("the audit log did not close", "file", cfg.Audit.File, "error", err)
+			}
+		}()
+		auditOut = f
+	}
 
 	r := &relay.Relay{
 		Config: cfg,
@@ -98,7 +103,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, diale
 			MaxDKIMSignatures: cfg.Limits.MaxDKIMSignatures,
 		},
 		Upstream: dialer,
-		Audit:    auditLog,
+		Audit:    audit.New(newHandler(cfg.Audit.Format, auditOut, slog.LevelInfo)),
 		Logger:   logger,
 	}
 	srv := &smtpd.Server{TLSConfig: tlsConfig}
@@ -145,12 +150,12 @@ func serverTLS(c config.TLS) (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: c.Version()}, nil
 }
 
-func newLogger(c config.Log, w io.Writer) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: c.Level}
-	if c.Format == "json" {
-		return slog.New(slog.NewJSONHandler(w, opts))
+func newHandler(format string, w io.Writer, level slog.Level) slog.Handler {
+	opts := &slog.HandlerOptions{Level: level}
+	if format == "json" {
+		return slog.NewJSONHandler(w, opts)
 	}
-	return slog.New(slog.NewTextHandler(w, opts))
+	return slog.NewTextHandler(w, opts)
 }
 
 func resolver(c config.DNS) *net.Resolver {
