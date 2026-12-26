@@ -1,12 +1,11 @@
 # mxgate
 
-An MX server that stands in front of Google Workspace. It filters the incoming mail of your domains, writes an audit log, and relays the rest to Google.
+An MX server that stands in front of your mail server. It filters the incoming mail of your domains, writes an audit log, and relays the rest. The mail server behind it is the *upstream*. It can be a hosted service, such as Google Workspace, or a server of your own.
 
 ```mermaid
 flowchart LR
     sender["Sender"] -->|"port 25"| relay["mxgate"]
-    relay -->|"STARTTLS"| google["smtp.google.com"]
-    google --> gmail["Gmail"]
+    relay -->|"STARTTLS"| upstream["Your mail server"]
     relay --> audit["Audit log"]
 ```
 
@@ -15,33 +14,36 @@ flowchart LR
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - One static binary and one TOML file. There is no database and no queue.
 
-It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to Google.
+It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to the upstream.
 
 ## How it works
 
-The relay opens a transaction with Google while the sender waits. The sender gets the answer of Google to each recipient and to the message. As a result, the relay never holds a message that it accepted, and it never sends a bounce. If Google is not reachable, the sender gets a temporary error and tries again later.
+The relay opens a transaction with the upstream while the sender waits. The sender gets the answer of the upstream to each recipient and to the message. As a result, the relay never holds a message that it accepted, and it never sends a bounce. If the upstream is not reachable, the sender gets a temporary error and tries again later.
 
 The relay does not change the fields and the body that a DKIM signature covers. It adds these fields at the top:
 
 | Field | Purpose |
 |---|---|
-| `Received` | Holds the address of the sender. Gmail reads it and does its SPF check on that address. |
+| `Received` | Holds the address of the sender. The upstream can use it for its own checks. |
 | `Authentication-Results` | The results of the reverse DNS, SPF, DKIM and DMARC checks. |
 | `Received-SPF` | The SPF result with its inputs. |
-| `X-MXGate-Verdict` | `clean`, or `spam` with the reasons. Gmail can match this field. |
+| `X-MXGate-Verdict` | `clean`, or `spam` with the reasons. A rule of the upstream can match this field. |
 
 The relay removes incoming fields that start with its own prefix. It also removes an `Authentication-Results` field that carries its own name. A sender can thus not forge them.
 
 ### Why the relay checks DMARC
 
-[The documentation of Google](https://knowledge.workspace.google.com/admin/gmail/advanced/set-up-an-inbound-mail-gateway) says that Gmail does not enforce the DMARC policy of the sender for mail from an inbound gateway. Without a check in the relay, a policy of `p=reject` on your own domain stops protecting your users. The relay therefore enforces DMARC by default.
+The upstream gets each message from the relay and not from the sender. Its own SPF check then sees the wrong address, so it can no longer enforce the DMARC policy of the sender correctly. Google, for example, says that Gmail does not enforce this policy for [mail from an inbound gateway](https://knowledge.workspace.google.com/admin/gmail/advanced/set-up-an-inbound-mail-gateway).
+
+Without a check in the relay, a policy of `p=reject` on your own domain stops protecting your users. The relay therefore enforces DMARC by default.
 
 ## Requirements
 
 - A host with a static public IP address and a reverse DNS name.
-- Port 25 open in both directions. Many hosting providers block outgoing connections to port 25.
+- Port 25 open for incoming connections, and for outgoing connections if the upstream uses it. Many hosting providers block outgoing connections to port 25.
 - A TLS certificate for the name of the host.
-- Administrator access to Google Workspace, and to the DNS of the domain.
+- Administrator access to the upstream, and to the DNS of the domain.
+- An upstream that offers STARTTLS with a valid certificate. `upstream.require_tls` can permit an upstream without STARTTLS.
 
 ## Installation
 
@@ -52,7 +54,7 @@ The relay removes incoming fields that start with its own prefix. It also remove
    sudo install "$(go env GOPATH)/bin/mxgate" /usr/local/bin/
    ```
 
-2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting` and `domains`.
+2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting`, `domains` and `upstream.addresses`.
 3. Copy `deploy/mxgate.service` to `/etc/systemd/system/`. Set the two certificate paths.
 4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/mxgate`.
 5. Start the relay.
@@ -62,7 +64,7 @@ The relay removes incoming fields that start with its own prefix. It also remove
    sudo systemctl enable --now mxgate
    ```
 
-6. Make sure that the host can reach Google. Do this while the service runs, because systemd gives the certificate only to a running service.
+6. Make sure that the host can reach the upstream. Do this while the service runs, because systemd gives the certificate only to a running service.
 
    ```sh
    sudo mxgate -check
@@ -76,23 +78,18 @@ systemctl restart mxgate
 
 ## Move your mail to the relay
 
-Do these steps in this order. Mail continues to arrive during the move.
+For Google Workspace, follow [its own guide](docs/google-workspace.md). For another upstream, do these steps in this order. Mail continues to arrive during the move.
 
-1. In the Google Admin console, open **Apps > Google Workspace > Gmail > Spam, Phishing and Malware**. Edit **Inbound gateway**.
-2. Add the public IP addresses of the relay, IPv4 and IPv6.
-3. Select **Automatically detect external IP**.
-4. Select **Require TLS for connections from the email gateways listed above**.
-5. Under **Message tagging**, enter `^X-MXGate-Verdict: spam` as the regular expression. Gmail then puts tagged messages in the spam folder.
-6. Do not select **Reject all mail not from gateway IPs** yet.
-7. Wait for the change. Google says that it can take 24 hours.
-8. If the domain has an MTA-STS policy, add the name of the relay to it.
-9. Send a test message directly to the relay. Then read its header in Gmail with **Show original**.
-10. Change the MX record of the domain to the relay. Remove the MX records of Google.
-11. Wait until the TTL of the old MX records ends. Then select **Reject all mail not from gateway IPs**.
+1. Make the upstream trust the addresses of the relay, IPv4 and IPv6. All mail now comes from these addresses. The upstream must not apply its SPF check, its blocklists, its greylisting or its rate limits to them.
+2. If you want tagged messages in the spam folder, add a rule to the upstream. The rule must match the field `X-MXGate-Verdict` with a value that starts with `spam`.
+3. If the domain has an MTA-STS policy, add the name of the relay to it.
+4. Send a test message directly to the relay. Then read its header in the mailbox.
+5. Change the MX record of the domain to the relay. Remove the old MX records.
+6. Wait until the TTL of the old MX records ends. Then make the upstream refuse incoming mail from all other addresses.
 
-CAUTION: Do step 11. Without it, a sender can connect directly to Google and avoid each filter of the relay.
+CAUTION: Do step 6. Without it, a sender can connect directly to the upstream and avoid each filter of the relay.
 
-CAUTION: Do not keep Google as a second MX. Spammers often use the MX with the lowest priority. If the relay is down, other servers keep their mail and try again, usually for some days.
+CAUTION: Do not keep the upstream as a second MX. Spammers often use the MX with the lowest priority. If the relay is down, other servers keep their mail and try again, usually for some days.
 
 The default configuration rejects only mail that fails DMARC with `p=reject`. The other filters tag the message. Read the audit log for some days before you set them to `reject`.
 
@@ -151,7 +148,7 @@ max_hops = 50
 
 ### Mailboxes
 
-The relay asks Google about each recipient, and the sender gets the answer. The relay can also refuse unknown mailboxes itself, without a connection to Google. Give it the mailboxes of a domain:
+The relay asks the upstream about each recipient, and the sender gets the answer. The relay can also refuse unknown mailboxes itself, without a connection to the upstream. Give it the mailboxes of a domain:
 
 ```toml
 [mailboxes]
@@ -161,9 +158,11 @@ The relay asks Google about each recipient, and the sender gets the answer. The 
 - Put the domain in quotes, and write only the part before the `@`.
 - List each user, alias and group that takes mail. The relay refuses each other one with `550 5.1.1`, also from `filter.trusted_networks`.
 - `alice` also takes mail for `alice+news`. `postmaster` always takes mail.
-- For a domain without an entry, Google decides.
+- For a domain without an entry, the upstream decides.
 
-Google still gives its answer to each mailbox that the relay takes.
+The upstream still gives its answer to each mailbox that the relay takes.
+
+Some servers accept each recipient and send a bounce later. Behind the relay, such a server sends the bounce for an unknown mailbox. If your upstream does this, list the mailboxes here.
 
 ### Filters
 
@@ -220,7 +219,7 @@ rspamd refuses a request with large headers. The relay therefore gives it only t
 
 CAUTION: Use a plain `http` URL only for the same host or for a private network. The relay sends the whole message to that address.
 
-The relay does not know which messages your users mark as spam in Gmail. The Bayes filter of rspamd therefore learns nothing from them.
+The relay does not know which messages your users mark as spam. The Bayes filter of rspamd therefore learns nothing from them.
 
 ## Audit log
 
@@ -228,13 +227,13 @@ Each line is one record of `log/slog`, by default as a JSON object. `msg` holds 
 
 | Action | Meaning |
 |---|---|
-| `accepted` | Google took the message. |
+| `accepted` | The upstream took the message. |
 | `rejected` | The sender got a permanent error. |
 | `deferred` | The sender got a temporary error. |
 | `failed` | The message did not arrive whole, or the relay had an internal error. |
 | `aborted` | The sender stopped before the message. |
 
-An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. It also holds the reply of Google. `id` is the same value as in the `Received` field.
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. It also holds the reply of the upstream. `id` is the same value as in the `Received` field.
 
 This command shows what the relay rejected:
 
@@ -246,8 +245,9 @@ The audit log holds no subject and no content. It does hold e-mail addresses and
 
 ## Limits
 
-- The relay is for incoming mail only. Send outgoing mail directly through Google.
-- The relay does not offer `BINARYMIME`, because Google does not take it. A sender then sends the message in another form.
+- The relay is for incoming mail only. Send outgoing mail directly through your mail server.
+- The relay does not offer `BINARYMIME`, because it sends each message to the upstream with `DATA`. A sender then sends the message in another form.
+- All domains use the same upstream.
 - The relay writes no ARC headers.
 
 ## Development
@@ -258,7 +258,7 @@ make test
 make lint
 ```
 
-The tests need no network. They run the relay between a test client and a test server that stands for Google.
+The tests need no network. They run the relay between a test client and a test server that stands for the upstream.
 
 ## License
 
