@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	if *checkOnly {
 		if err := dialer.Probe(ctx); err != nil {
-			return fmt.Errorf("the configuration is valid, but an upstream is not reachable. Make sure that the network of this host permits outgoing connections to port 25: %w", err)
+			return fmt.Errorf("the configuration is valid, but an upstream is not reachable. Make sure that the network of this host permits outgoing connections to each address in upstream.addresses: %w", err)
 		}
 		if cfg.Filter.Rspamd.Action != config.Off {
 			if err := scanner.Ping(ctx); err != nil {
