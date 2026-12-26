@@ -1,4 +1,4 @@
-name: google-workspace-relay
+name: mxgate
 
 on:
   # Only main runs on push. A branch listed here that also has a pull

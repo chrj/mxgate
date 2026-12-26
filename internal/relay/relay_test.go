@@ -23,12 +23,12 @@ import (
 	"github.com/chrj/smtpd/v2/smtptest"
 	"github.com/emersion/go-msgauth/dkim"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/dnstest"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
-	"github.com/chrj/google-workspace-relay/internal/upstream"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/dnstest"
+	"github.com/chrj/mxgate/internal/rspamd"
+	"github.com/chrj/mxgate/internal/upstream"
 )
 
 const good = "From: a@example.net\r\nMessage-ID: <1@example.net>\r\nSubject: hello\r\n\r\n.dot line\r\nbody\r\n"
@@ -51,13 +51,13 @@ type auditLine struct {
 }
 
 // world is a relay between a client at 192.0.2.7 and a server that stands for
-// Google.
+// the upstream.
 type world struct {
-	t      *testing.T
-	google *smtptest.Server
-	mail   *smtptest.Recorder
-	relay  *smtptest.Server
-	audit  *bytes.Buffer
+	t        *testing.T
+	upstream *smtptest.Server
+	mail     *smtptest.Recorder
+	relay    *smtptest.Server
+	audit    *bytes.Buffer
 }
 
 type options struct {
@@ -70,17 +70,17 @@ func newWorld(t *testing.T, o options) *world {
 	t.Helper()
 	w := &world{t: t, mail: &smtptest.Recorder{}, audit: &bytes.Buffer{}}
 
-	w.google = smtptest.NewUnstartedServer(w.mail.Handler)
+	w.upstream = smtptest.NewUnstartedServer(w.mail.Handler)
 	if len(o.faults) > 0 {
-		w.google.Config.Use(smtptest.Inject(o.faults...))
+		w.upstream.Config.Use(smtptest.Inject(o.faults...))
 	}
-	w.google.StartSTARTTLS()
-	t.Cleanup(w.google.Close)
+	w.upstream.StartSTARTTLS()
+	t.Cleanup(w.upstream.Close)
 
 	cfg, err := config.Parse(strings.NewReader(`
 		hostname = "mx.example.com"
 		domains = ["example.com"]
-		upstream.addresses = ["` + w.google.Addr + `"]
+		upstream.addresses = ["` + w.upstream.Addr + `"]
 		filter.rbl.zones = ["bl.example"]
 	`))
 	if err != nil {
@@ -108,7 +108,7 @@ func newWorld(t *testing.T, o options) *world {
 		Config:   cfg,
 		Checker:  check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
 		Rspamd:   rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()},
-		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.google.ClientTLSConfig()},
+		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.upstream.ClientTLSConfig()},
 		Audit:    audit.New(slog.NewJSONHandler(w.audit, nil)),
 		Logger:   slog.New(slog.DiscardHandler),
 	}
@@ -165,7 +165,7 @@ func TestRelaysAGoodMessage(t *testing.T) {
 
 	msgs := w.mail.Messages()
 	if len(msgs) != 1 {
-		t.Fatalf("Google got %d messages, want 1", len(msgs))
+		t.Fatalf("the upstream got %d messages, want 1", len(msgs))
 	}
 	m := msgs[0]
 	if m.Sender != "a@example.net" || m.Recipients[0] != "user@example.com" || m.Peer.TLS == nil || m.Peer.HeloName != "mx.example.com" {
@@ -178,7 +178,7 @@ func TestRelaysAGoodMessage(t *testing.T) {
 	for _, want := range []string{
 		"(out.example.net [192.0.2.7])\r\n\tby mx.example.com with UTF8SMTPS id ",
 		"for <user@example.com>;",
-		"X-Workspace-Relay-Verdict: clean\r\n",
+		"X-MXGate-Verdict: clean\r\n",
 		"spf=pass smtp.mailfrom=example.net;",
 		"Received-SPF: pass client-ip=192.0.2.7;",
 	} {
@@ -210,8 +210,8 @@ func TestIsNoOpenRelay(t *testing.T) {
 			if got := w.send("a@example.net", to, good); got != 550 {
 				t.Errorf("got %d, want 550", got)
 			}
-			if n := len(w.google.Sessions()); n != 0 {
-				t.Errorf("the relay opened %d sessions with Google, want 0", n)
+			if n := len(w.upstream.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with the upstream, want 0", n)
 			}
 			if e := w.events(); len(e) != 1 || e[0].Action != "rejected" || e[0].Recipients[0] != to {
 				t.Errorf("wrong audit events: %+v", e)
@@ -256,12 +256,12 @@ func TestMailboxes(t *testing.T) {
 			}
 			if tt.code == 250 {
 				if msgs := w.mail.Messages(); len(msgs) != 1 || msgs[0].Recipients[0] != tt.to {
-					t.Errorf("Google got %+v, want one message for %s", msgs, tt.to)
+					t.Errorf("the upstream got %+v, want one message for %s", msgs, tt.to)
 				}
 				return
 			}
-			if n := len(w.google.Sessions()); n != 0 {
-				t.Errorf("the relay opened %d sessions with Google, want 0", n)
+			if n := len(w.upstream.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with the upstream, want 0", n)
 			}
 			if e := w.events(); len(e) != 1 || e[0].Action != "rejected" || e[0].Recipients[0] != tt.to {
 				t.Errorf("wrong audit events: %+v", e)
@@ -373,14 +373,14 @@ func TestFilters(t *testing.T) {
 			msgs := w.mail.Messages()
 			if tt.verdict == "" {
 				if len(msgs) != 0 {
-					t.Errorf("Google got a message that the relay refused:\n%s", msgs[0].Data)
+					t.Errorf("the upstream got a message that the relay refused:\n%s", msgs[0].Data)
 				}
 				if e := w.events(); len(e) == 0 || e[0].Action == "accepted" || e[0].Error == "" {
 					t.Errorf("wrong audit events: %+v", e)
 				}
 				return
 			}
-			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-Workspace-Relay-Verdict: "+tt.verdict+"\r\n") {
+			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-MXGate-Verdict: "+tt.verdict+"\r\n") {
 				t.Errorf("want one message with the verdict %q, got %d:\n%+v", tt.verdict, len(msgs), msgs)
 			}
 		})
@@ -456,7 +456,7 @@ func TestRspamd(t *testing.T) {
 
 			msgs := w.mail.Messages()
 			if tt.verdict == "" && len(msgs) != 0 {
-				t.Errorf("Google got a message that the relay refused:\n%s", msgs[0].Data)
+				t.Errorf("the upstream got a message that the relay refused:\n%s", msgs[0].Data)
 			}
 			if tt.verdict != "" && (len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "Verdict: "+tt.verdict+"\r\n")) {
 				t.Errorf("want one message with the verdict %q, got %+v", tt.verdict, msgs)
@@ -499,11 +499,11 @@ func TestDKIMSurvivesTheRelay(t *testing.T) {
 		LookupTXT: func(string) ([]string, error) { return []string{record}, nil },
 	})
 	if err != nil || len(results) != 1 || results[0].Err != nil {
-		t.Errorf("Google cannot validate the signature: %+v, %v", results, err)
+		t.Errorf("the upstream cannot validate the signature: %+v, %v", results, err)
 	}
 }
 
-func TestGivesTheAnswerOfGoogle(t *testing.T) {
+func TestGivesTheAnswerOfTheUpstream(t *testing.T) {
 	unknown := smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "No such user"}
 	busy := smtpd.Error{Code: 421, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "Try later"}
 	tests := map[string]struct {
@@ -665,7 +665,7 @@ func TestOffersNoBinaryMIME(t *testing.T) {
 	c := w.relay.Dial()
 	defer func() { _ = c.Close() }()
 	if ok, _ := c.Extension("BINARYMIME"); ok {
-		t.Error("the relay offers BINARYMIME, and Google does not take it")
+		t.Error("the relay offers BINARYMIME, and it sends with DATA")
 	}
 	if err := smtptest.Cmd(c.Text, 555, "MAIL FROM:<a@example.net> BODY=BINARYMIME"); err != nil {
 		t.Error(err)
@@ -673,7 +673,7 @@ func TestOffersNoBinaryMIME(t *testing.T) {
 }
 
 // BDAT carries a message that does not consist of whole lines. DATA, which
-// Google gets, has only lines.
+// the upstream gets, has only lines.
 func TestBDATMessage(t *testing.T) {
 	for name, tt := range map[string]struct{ msg, want string }{
 		"whole lines": {good, good},
@@ -708,7 +708,7 @@ func TestBDATMessage(t *testing.T) {
 
 			msgs := w.mail.Messages()
 			if len(msgs) != 1 {
-				t.Fatalf("Google got %d messages, want 1", len(msgs))
+				t.Fatalf("the upstream got %d messages, want 1", len(msgs))
 			}
 			data := string(msgs[0].Data)
 			if !strings.HasSuffix(data, "\r\n"+tt.want) || !strings.Contains(data, "Verdict: clean\r\n") {
@@ -745,11 +745,11 @@ func TestDropsAnIncompleteMessage(t *testing.T) {
 		t.Errorf("wrong audit events: %+v", e)
 	}
 	if n := len(w.mail.Messages()); n != 0 {
-		t.Errorf("Google got %d messages, want 0", n)
+		t.Errorf("the upstream got %d messages, want 0", n)
 	}
 }
 
-func TestClientErrorJoinsTheLinesOfGoogle(t *testing.T) {
+func TestClientErrorJoinsTheLinesOfTheUpstream(t *testing.T) {
 	got := clientError(&textproto.Error{Code: 550, Msg: "5.1.1 The account does not exist.\n5.1.1 Try again, see\n5.1.1  https://example.com x1 - gsmtp"})
 	want := smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The account does not exist. Try again, see https://example.com x1 - gsmtp"}
 	if got != want {

@@ -11,7 +11,7 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/mxgate/internal/config"
 )
 
 // Trace holds what the relay writes at the top of a message.
@@ -76,8 +76,8 @@ func (t Trace) forged(f Field) bool {
 	return strings.Contains(strings.ToLower(id), strings.ToLower(t.Hostname))
 }
 
-// received writes the Received field. Gmail reads the address of the sender
-// from it, and does the SPF check on that address.
+// received writes the Received field. An upstream can read the address of
+// the sender from it, as Gmail does for its SPF check.
 func (t Trace) received() string {
 	r := smtpd.Received{Peer: t.Peer, ClientName: t.ClientName, ID: t.ID, SMTPUTF8: t.SMTPUTF8, Time: t.Time}
 	// With more than one recipient, "for" would show a Bcc to the others.
@@ -126,8 +126,8 @@ func (t Trace) receivedSPF() string {
 		t.SPF, t.ClientIP, t.token(t.Sender), t.token(t.Peer.HeloName), t.Hostname)
 }
 
-// verdict writes the field that the message tagging of the Gmail inbound
-// gateway can match.
+// verdict writes the field that a rule of the upstream can match, such as the
+// message tagging of Gmail.
 func (t Trace) verdict() string {
 	name := t.Headers.Prefix + "Verdict"
 	if len(t.Reasons) == 0 {

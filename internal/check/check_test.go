@@ -15,8 +15,8 @@ import (
 	"github.com/chrj/smtpd/v2"
 	"github.com/emersion/go-msgauth/dkim"
 
-	"github.com/chrj/google-workspace-relay/internal/dnstest"
-	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/mxgate/internal/dnstest"
+	"github.com/chrj/mxgate/internal/message"
 )
 
 func peer(ip, helo string) smtpd.Peer {

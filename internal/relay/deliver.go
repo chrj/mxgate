@@ -13,11 +13,11 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/message"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/rspamd"
 )
 
 const (
@@ -48,8 +48,8 @@ func (r *Relay) deliver(ctx context.Context, peer smtpd.Peer, env *smtpd.Envelop
 	return ctx, err
 }
 
-// process checks the message and sends it to Google. It writes what it learns
-// to e.
+// process checks the message and sends it to the upstream. It writes what it
+// learns to e.
 func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *smtpd.Envelope, e *audit.Event) error {
 	if s.tx.broken != nil {
 		return clientError(s.tx.broken)

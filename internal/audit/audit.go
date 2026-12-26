@@ -12,7 +12,7 @@ import (
 type Action string
 
 const (
-	// Accepted means that Google took the message.
+	// Accepted means that the upstream took the message.
 	Accepted Action = "accepted"
 	// Rejected means that the client got a permanent error.
 	Rejected Action = "rejected"

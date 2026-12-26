@@ -1,4 +1,4 @@
-module github.com/chrj/google-workspace-relay
+module github.com/chrj/mxgate
 
 go 1.27.0
 

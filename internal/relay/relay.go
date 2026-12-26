@@ -1,9 +1,9 @@
 // Package relay connects the SMTP server to the filters, the audit log and the
-// upstream servers of Google.
+// upstream servers.
 //
-// The relay keeps no queue. It opens the transaction with Google while the
-// client waits, and it gives the client the answer of Google. As a result, it
-// never holds a message that it took, and it never sends a bounce.
+// The relay keeps no queue. It opens the transaction with the upstream while
+// the client waits, and it gives the client the answer of the upstream. As a
+// result, it never holds a message that it took, and it never sends a bounce.
 package relay
 
 import (
@@ -24,12 +24,12 @@ import (
 	"github.com/chrj/smtpd/v2"
 	"github.com/chrj/smtpd/v2/middleware"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/message"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
-	"github.com/chrj/google-workspace-relay/internal/upstream"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/rspamd"
+	"github.com/chrj/mxgate/internal/upstream"
 )
 
 // Relay is the application. Set every field, and then call Install.
@@ -89,7 +89,7 @@ func (r *Relay) Install(srv *smtpd.Server) {
 	srv.WriteTimeout = limits.WriteTimeout.D()
 	srv.DataTimeout = limits.DataTimeout.D()
 	srv.EnableSMTPUTF8 = true
-	srv.DisableBinaryMIME = true // Google does not offer it
+	srv.DisableBinaryMIME = true // the relay sends with DATA, and BINARYMIME needs BDAT
 
 	allow := func(context.Context, smtpd.Peer) error { return nil }
 	if rl := r.Config.RateLimit; rl.Enabled {
@@ -184,7 +184,7 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 	return ctx, nil
 }
 
-// takeRecipient asks the filters and then Google. Each error is an
+// takeRecipient asks the filters and then the upstream. Each error is an
 // smtpd.Error.
 func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) error {
 	if s.rejected >= r.Config.Limits.MaxRejectedRecipients {
@@ -326,7 +326,7 @@ func actionFor(err error) audit.Action {
 }
 
 // record writes e to the audit log. The client already has its answer from
-// Google at that point, so a fault here goes to the operational log only.
+// the upstream at that point, so a fault here goes to the operational log.
 func (r *Relay) record(ctx context.Context, e audit.Event) {
 	if err := r.Audit.Write(ctx, e); err != nil {
 		r.Logger.ErrorContext(ctx, "the audit log lost an event",
@@ -337,8 +337,8 @@ func (r *Relay) record(ctx context.Context, e audit.Event) {
 // enhancedPrefix matches the status code of RFC 3463 at the start of a line.
 var enhancedPrefix = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3})\s+`)
 
-// clientError returns the reply for the client: the answer of Google, or a
-// temporary error if there is none.
+// clientError returns the reply for the client: the answer of the upstream,
+// or a temporary error if there is none.
 func clientError(err error) smtpd.Error {
 	var reply *textproto.Error
 	if !errors.As(err, &reply) || reply.Code < 400 || reply.Code > 599 {

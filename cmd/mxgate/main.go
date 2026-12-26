@@ -1,6 +1,5 @@
-// Command google-workspace-relay is an MX server that stands in front of
-// Google Workspace. It filters the incoming mail, writes an audit log and
-// relays the rest to Google.
+// Command mxgate is an MX server that stands in front of a mail server. It
+// filters the incoming mail, writes an audit log and relays the rest.
 package main
 
 import (
@@ -19,12 +18,12 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/relay"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
-	"github.com/chrj/google-workspace-relay/internal/upstream"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/relay"
+	"github.com/chrj/mxgate/internal/rspamd"
+	"github.com/chrj/mxgate/internal/upstream"
 )
 
 // version is the release version. The build sets it with -ldflags.
@@ -36,16 +35,16 @@ func main() {
 
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "google-workspace-relay:", err)
+		fmt.Fprintln(os.Stderr, "mxgate:", err)
 		stop()
 		os.Exit(1) //nolint:gocritic // stop ran on the line before
 	}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("google-workspace-relay", flag.ContinueOnError)
+	fs := flag.NewFlagSet("mxgate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", "/etc/google-workspace-relay/config.toml", "path of the configuration file")
+	path := fs.String("config", "/etc/mxgate/config.toml", "path of the configuration file")
 	checkOnly := fs.Bool("check", false, "check the configuration, the TLS session with each upstream, and rspamd if it is on, then stop")
 	showVersion := fs.Bool("version", false, "print the version, then stop")
 	if err := fs.Parse(args); err != nil {
@@ -69,7 +68,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	if *checkOnly {
 		if err := dialer.Probe(ctx); err != nil {
-			return fmt.Errorf("the configuration is valid, but an upstream is not reachable. Make sure that the network of this host permits outgoing connections to port 25: %w", err)
+			return fmt.Errorf("the configuration is valid, but an upstream is not reachable. Make sure that the network of this host permits outgoing connections to each address in upstream.addresses: %w", err)
 		}
 		if cfg.Filter.Rspamd.Action != config.Off {
 			if err := scanner.Ping(ctx); err != nil {

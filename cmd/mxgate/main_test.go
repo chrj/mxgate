@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const minimal = "hostname = 'mx.example.com'\ndomains = ['example.com']\n"
+const minimal = "hostname = 'mx.example.com'\ndomains = ['example.com']\nupstream.addresses = ['mail.example.com:25']\n"
 
 func writeConfig(t *testing.T, body string) string {
 	t.Helper()

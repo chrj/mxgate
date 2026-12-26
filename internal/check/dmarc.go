@@ -9,7 +9,7 @@ import (
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 
-	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/mxgate/internal/message"
 )
 
 // DKIM checks the signatures of the message in r. It returns one result for
