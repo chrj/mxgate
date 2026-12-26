@@ -14,7 +14,7 @@ type Resolver struct {
 	TXT    map[string][]string
 	IP     map[string][]string
 	PTR    map[string][]string
-	MX     map[string][]string
+	MX     map[string][]net.MX
 	Broken map[string]bool
 }
 
@@ -37,15 +37,17 @@ func (r Resolver) LookupTXT(ctx context.Context, name string) ([]string, error) 
 	return r.find(ctx, r.TXT, name)
 }
 
-// LookupMX looks name up in MX. The first host has the best preference.
+// LookupMX looks name up in MX. The records keep their order. A name without
+// records gives no error, as net.Resolver does for a name that has only a CNAME.
 func (r Resolver) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
-	hosts, err := r.find(ctx, r.MX, name)
-	if err != nil {
+	found, ok := r.MX[strings.ToLower(strings.TrimSuffix(name, "."))]
+	if !ok {
+		_, err := r.find(ctx, nil, name)
 		return nil, err
 	}
-	records := make([]*net.MX, 0, len(hosts))
-	for i, host := range hosts {
-		records = append(records, &net.MX{Host: host, Pref: uint16(i)}) //nolint:gosec // a test has few hosts
+	var records []*net.MX
+	for _, mx := range found {
+		records = append(records, &mx)
 	}
 	return records, nil
 }

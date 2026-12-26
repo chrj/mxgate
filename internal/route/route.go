@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/chrj/smtpd/v2"
@@ -69,7 +70,7 @@ func (r Router) Find(rcpt string) Destination {
 		d.Key = "maildir " + route.Maildir
 	case len(route.Command) > 0:
 		// A program gets one recipient.
-		d.Key = "command " + rcpt
+		d.Key = "command " + strings.ToLower(rcpt)
 	case route.Forward != "":
 		d.Recipient = route.Forward
 		d.Key = fmt.Sprintf("forward %s %s %t", strings.ToLower(message.Domain(route.Forward)), route.Sender, r.requireTLS(route))
@@ -174,15 +175,23 @@ func (r Router) exchangers(ctx context.Context, domain string) ([]string, error)
 		return nil, fmt.Errorf("look the mail servers of %s up: %w", domain, err)
 	}
 
+	if len(records) == 0 {
+		return []string{net.JoinHostPort(domain, "25")}, nil // the name has only a CNAME
+	}
+
+	// A server sends the message back here if its preference is not better than
+	// the one of this relay.
+	own := slices.IndexFunc(records, func(mx *net.MX) bool {
+		return strings.EqualFold(strings.TrimSuffix(mx.Host, "."), r.Config.Hostname)
+	})
 	var addrs []string
 	for _, mx := range records {
+		if own >= 0 && mx.Pref >= records[own].Pref {
+			break
+		}
 		host := strings.TrimSuffix(mx.Host, ".")
 		if host == "" {
 			return nil, fmt.Errorf("%w: %s has a null MX record, correct the route", errNoMail, domain)
-		}
-		if strings.EqualFold(host, r.Config.Hostname) {
-			// This server and the ones after it send the message back here.
-			break
 		}
 		addrs = append(addrs, net.JoinHostPort(host, "25"))
 	}

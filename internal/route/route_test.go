@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,12 +19,18 @@ func router(routes map[string]config.Route) Router {
 		Config: cfg,
 		Dialer: upstream.Dialer{Config: config.Upstream{Addresses: []string{"up.example.com:25"}, RequireTLS: true}},
 		Resolver: dnstest.Resolver{
-			MX: map[string][]string{
-				"example.org":     {"mx1.example.org.", "mx2.example.org."},
-				"backup.example":  {"mx.backup.example.", "MX.example.com.", "last.backup.example."},
-				"here.example":    {"mx.example.com."},
-				"nomail.example":  {"."},
-				"crowded.example": {"1.example.", "2.example.", "3.example.", "4.example.", "5.example.", "6.example."},
+			// net.Resolver sorts the records by their preference, and it puts
+			// the ones with the same preference in a random order.
+			MX: map[string][]net.MX{
+				"example.org":     {{Host: "mx1.example.org.", Pref: 1}, {Host: "mx2.example.org.", Pref: 2}},
+				"backup.example":  {{Host: "mx.backup.example.", Pref: 1}, {Host: "MX.example.com.", Pref: 2}, {Host: "last.backup.example.", Pref: 3}},
+				"first.example":   {{Host: "best.example.", Pref: 1}, {Host: "mx.example.com.", Pref: 2}, {Host: "same.example.", Pref: 2}},
+				"second.example":  {{Host: "best.example.", Pref: 1}, {Host: "same.example.", Pref: 2}, {Host: "mx.example.com.", Pref: 2}},
+				"equal.example":   {{Host: "same.example.", Pref: 2}, {Host: "mx.example.com.", Pref: 2}},
+				"here.example":    {{Host: "mx.example.com."}},
+				"alias.example":   {},
+				"nomail.example":  {{Host: "."}},
+				"crowded.example": {{Host: "1.example."}, {Host: "2.example."}, {Host: "3.example."}, {Host: "4.example."}, {Host: "5.example."}, {Host: "6.example."}},
 			},
 			Broken: map[string]bool{"broken.example": true},
 		},
@@ -44,6 +51,10 @@ func TestServersOfARoute(t *testing.T) {
 		"forward":             {config.Route{Forward: "x@example.org"}, []string{"mx1.example.org:25", "mx2.example.org:25"}, true, ""},
 		"no MX record":        {config.Route{Forward: "x@plain.example"}, []string{"plain.example:25"}, true, ""},
 		"this relay as an MX": {config.Route{Forward: "x@backup.example"}, []string{"mx.backup.example:25"}, true, ""},
+		"same preference 1":   {config.Route{Forward: "x@first.example"}, []string{"best.example:25"}, true, ""},
+		"same preference 2":   {config.Route{Forward: "x@second.example"}, []string{"best.example:25"}, true, ""},
+		"only equal records":  {config.Route{Forward: "x@equal.example"}, nil, true, "is this relay"},
+		"only a CNAME":        {config.Route{Forward: "x@alias.example"}, []string{"alias.example:25"}, true, ""},
 		"many MX records":     {config.Route{Forward: "x@crowded.example"}, []string{"1.example:25", "2.example:25", "3.example:25", "4.example:25", "5.example:25"}, true, ""},
 		"only this relay":     {config.Route{Forward: "x@here.example"}, nil, true, "is this relay"},
 		"null MX record":      {config.Route{Forward: "x@nomail.example"}, nil, true, "556 5.1.10"},
@@ -87,6 +98,7 @@ func TestSharedTransactions(t *testing.T) {
 		"same domain":               {"f1@example.com", "f2@example.com", true},
 		"another sender":            {"f2@example.com", "f3@example.com", false},
 		"same servers":              {"s1@example.com", "s2@example.com", true},
+		"case of a program":         {"c1@example.com", "C1@example.com", true},
 		"two recipients, a program": {"c1@example.com", "c1+tag@example.com", false},
 	}
 	for name, tt := range tests {

@@ -46,7 +46,7 @@ func (w *world) connect(o *other) {
 func routes(m map[string]config.Route) options {
 	return options{
 		config: func(c *config.Config) { c.Routes = m },
-		dns:    func(r *dnstest.Resolver) { r.MX = map[string][]string{"example.org": {"mx.example.org."}} },
+		dns:    func(r *dnstest.Resolver) { r.MX = map[string][]net.MX{"example.org": {{Host: "mx.example.org."}}} },
 	}
 }
 
@@ -166,7 +166,7 @@ func TestRecipientsWithDifferentDestinations(t *testing.T) {
 		{250, "MAIL FROM:<a@example.net>"},
 		{250, "RCPT TO:<bob@example.com>"},
 		{452, "RCPT TO:<alice@example.com>"},
-		{452, "RCPT TO:<alice@example.com>"},
+		{452, "RCPT TO:<Alice@example.com>"},
 		{250, "RCPT TO:<carol@example.com>"}, // 452 is not a refused recipient
 		{354, "DATA"},
 		{250, good + "."},
