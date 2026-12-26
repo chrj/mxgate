@@ -1,4 +1,5 @@
 /bin/
+/config.json
 /config.toml
 *.pem
 *.key
