@@ -116,6 +116,30 @@ func TestReceived(t *testing.T) {
 	}
 }
 
+func TestReceivedSPFTakesNoTextOfTheClient(t *testing.T) {
+	tests := map[string]struct {
+		helo, sender string
+		smtputf8     bool
+		want         string
+	}{
+		"specials":              {"x\"; y", "a@example.net", false, "envelope-from=\"a@example.net\";\r\n\thelo=\"x???y\";"},
+		"line break":            {"x\r\nX:", "a@example.net", false, "envelope-from=\"a@example.net\";\r\n\thelo=\"x??X:\";"},
+		"C1 control":            {"x\u0085y", "a@example.net", true, "envelope-from=\"a@example.net\";\r\n\thelo=\"x?y\";"},
+		"invalid UTF-8":         {"x\xffy", "a@example.net", true, "envelope-from=\"a@example.net\";\r\n\thelo=\"x?y\";"},
+		"Unicode":               {"mål.example", "å@example.net", false, "envelope-from=\"?@example.net\";\r\n\thelo=\"m?l.example\";"},
+		"Unicode with SMTPUTF8": {"mål.example", "å@example.net", true, "envelope-from=\"å@example.net\";\r\n\thelo=\"mål.example\";"},
+		"long name":             {strings.Repeat("x", 2000), "a@example.net", false, "\thelo=\"" + strings.Repeat("x", 320) + "\";"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := Trace{Peer: client("192.0.2.7", tt.helo), Sender: tt.sender, SMTPUTF8: tt.smtputf8}.receivedSPF()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("got\n%q\nwant it to hold\n%q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFromDomain(t *testing.T) {
 	tests := map[string]struct {
 		in, want string
