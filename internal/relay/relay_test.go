@@ -309,6 +309,7 @@ func TestRspamd(t *testing.T) {
 		"greylist":                  {filter: "reject", action: "greylist", scans: 1, code: 250, verdict: "clean"},
 		"add header":                {filter: "reject", action: "add header", scans: 1, code: 250, verdict: "spam (rspamd)"},
 		"rewrite subject":           {filter: "reject", action: "rewrite subject", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"quarantine":                {filter: "reject", action: "quarantine", scans: 1, code: 250, verdict: "spam (rspamd)"},
 		"discard":                   {filter: "reject", action: "discard", scans: 1, code: 250, verdict: "spam (rspamd)"},
 		"reject":                    {filter: "reject", action: "reject", scans: 1, code: 550},
 		"reject, tag only":          {filter: "tag", action: "reject", scans: 1, code: 250, verdict: "spam (rspamd)"},
