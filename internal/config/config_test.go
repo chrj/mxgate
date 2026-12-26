@@ -159,6 +159,8 @@ func TestRoutePatterns(t *testing.T) {
 		"abaca@stars.example":         "a*a*a@stars.example",
 		"aa@stars.example":            "",
 		"carol@example.org":           "",
+		"example.net":                 "",
+		"":                            "",
 
 		"bounce-543-21@bounce.example":   "bounce-[0-9][0-9][0-9]-[0-9][0-9]@bounce.example",
 		"Bounce-543-21+x@bounce.example": "bounce-[0-9][0-9][0-9]-[0-9][0-9]@bounce.example",

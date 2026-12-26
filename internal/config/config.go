@@ -163,6 +163,9 @@ func (c *Config) RouteNames(rcpt string) bool {
 // findRoute returns the address of the most specific route that matches rcpt,
 // or the empty string.
 func (c *Config) findRoute(rcpt string) string {
+	if !strings.Contains(rcpt, "@") {
+		return ""
+	}
 	best := ""
 	for pattern := range c.Routes {
 		if matchesMailbox(pattern, rcpt) && (best == "" || moreSpecific(pattern, best)) {
