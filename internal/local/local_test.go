@@ -111,6 +111,20 @@ func TestMaildirFaults(t *testing.T) {
 			t.Errorf("%d files stay, want 0", n)
 		}
 	})
+	t.Run("a file in its place", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "alice")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []Maildir{Maildir(file), Maildir(filepath.Join(file, "mail"))} {
+			if m.Check() == nil {
+				t.Errorf("%s: Check found no fault", m)
+			}
+			if _, err := m.Deliver("a@example.net", "mx.example.com", strings.NewReader(msg)); code(t, err) != 451 {
+				t.Errorf("%s: got %v, want 451", m, err)
+			}
+		}
+	})
 	t.Run("not made yet", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "alice")
 		if err := Maildir(dir).Check(); err != nil {

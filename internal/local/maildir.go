@@ -18,13 +18,16 @@ type Maildir string
 // it. It writes nothing.
 func (m Maildir) Check() error {
 	dir := string(m)
-	_, err := os.Stat(dir)
+	info, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		dir = filepath.Dir(dir)
-		_, err = os.Stat(dir)
+		info, err = os.Stat(dir)
 	}
 	if err != nil {
 		return fmt.Errorf("find the directory %s, make it if it is not there: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory, move it away or correct the path", dir)
 	}
 	return nil
 }
