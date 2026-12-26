@@ -2,11 +2,12 @@ package message
 
 import (
 	"bytes"
-	"crypto/tls"
 	"fmt"
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/google-workspace-relay/internal/config"
 )
@@ -19,10 +20,8 @@ type Trace struct {
 	Time       time.Time
 	ClientIP   netip.Addr
 	ClientName string // the validated reverse name, or empty
-	Helo       string
-	Protocol   string // SMTP or ESMTP
+	Peer       smtpd.Peer
 	SMTPUTF8   bool
-	TLS        *tls.ConnectionState
 	Sender     string
 	Recipients []string
 	SPF        string
@@ -78,30 +77,12 @@ func (t Trace) forged(f Field) bool {
 // received writes the Received field. Gmail reads the address of the sender
 // from it, and does the SPF check on that address.
 func (t Trace) received() string {
-	name := "unknown"
-	if t.ClientName != "" {
-		name = token(t.ClientName)
-	}
-
-	proto := t.Protocol
-	if t.SMTPUTF8 {
-		proto = "UTF8SMTP"
-	}
-	tlsInfo := ""
-	if t.TLS != nil {
-		proto += "S"
-		tlsInfo = fmt.Sprintf("\r\n\t(version=%s cipher=%s)", strings.ReplaceAll(tls.VersionName(t.TLS.Version), " ", ""), tls.CipherSuiteName(t.TLS.CipherSuite))
-	}
-
+	r := smtpd.Received{Peer: t.Peer, ClientName: t.ClientName, ID: t.ID, SMTPUTF8: t.SMTPUTF8, Time: t.Time}
 	// With more than one recipient, "for" would show a Bcc to the others.
-	forInfo := ""
 	if len(t.Recipients) == 1 {
-		forInfo = fmt.Sprintf("\r\n\tfor <%s>", token(t.Recipients[0]))
+		r.Recipient = t.Recipients[0]
 	}
-
-	return fmt.Sprintf("Received: from %s (%s [%s])\r\n\tby %s with %s id %s%s%s;\r\n\t%s\r\n",
-		token(t.Helo), name, addressLiteral(t.ClientIP), t.Hostname, proto, t.ID, tlsInfo, forInfo,
-		t.Time.Format(time.RFC1123Z))
+	return r.String()
 }
 
 func (t Trace) authenticationResults() string {
@@ -140,7 +121,7 @@ func (t Trace) authenticationResults() string {
 
 func (t Trace) receivedSPF() string {
 	return fmt.Sprintf("Received-SPF: %s client-ip=%s;\r\n\tenvelope-from=\"%s\";\r\n\thelo=\"%s\"; receiver=%s;\r\n",
-		t.SPF, t.ClientIP, token(t.Sender), token(t.Helo), t.Hostname)
+		t.SPF, t.ClientIP, token(t.Sender), token(t.Peer.HeloName), t.Hostname)
 }
 
 // verdict writes the field that the message tagging of the Gmail inbound
@@ -151,15 +132,6 @@ func (t Trace) verdict() string {
 		return fmt.Sprintf("%s: %s\r\n", name, t.Verdict)
 	}
 	return fmt.Sprintf("%s: %s (%s)\r\n", name, t.Verdict, strings.Join(t.Reasons, ", "))
-}
-
-// addressLiteral writes an address in the form of RFC 5321 section 4.1.3,
-// without the brackets.
-func addressLiteral(ip netip.Addr) string {
-	if ip.Is6() {
-		return "IPv6:" + ip.String()
-	}
-	return ip.String()
 }
 
 // token replaces each character that has a meaning in a header field. The

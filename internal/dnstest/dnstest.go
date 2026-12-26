@@ -55,6 +55,11 @@ func (r Resolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, 
 	return addrs, nil
 }
 
+// LookupHost looks host up in IP.
+func (r Resolver) LookupHost(ctx context.Context, host string) ([]string, error) {
+	return r.find(ctx, r.IP, host)
+}
+
 // LookupAddr looks addr up in PTR.
 func (r Resolver) LookupAddr(ctx context.Context, addr string) ([]string, error) {
 	return r.find(ctx, r.PTR, addr)

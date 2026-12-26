@@ -5,13 +5,14 @@ package check
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"strings"
 	"time"
 
 	"blitiri.com.ar/go/spf"
+	"github.com/chrj/smtpd/v2"
+	"github.com/chrj/smtpd/v2/middleware"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
@@ -27,9 +28,15 @@ const (
 	PermError = "permerror"
 )
 
+// Resolver does the DNS lookups. *net.Resolver satisfies it.
+type Resolver interface {
+	spf.DNSResolver
+	middleware.DNSResolver
+}
+
 // Checker does the checks. Timeout bounds each of them.
 type Checker struct {
-	Resolver          spf.DNSResolver
+	Resolver          Resolver
 	Timeout           time.Duration
 	MaxDKIMSignatures int
 }
@@ -62,71 +69,23 @@ func (c Checker) ReverseName(ctx context.Context, ip netip.Addr) (string, error)
 	return "", errors.Join(errs...)
 }
 
-// Listed returns the zones that list ip. An error for one zone does not stop
-// the lookups in the others.
-func (c Checker) Listed(ctx context.Context, ip netip.Addr, zones []string) ([]string, error) {
+// Listed returns the zones that list the client. A zone whose lookup fails
+// counts as clean, and the checker of smtpd writes the error to the log.
+func (c Checker) Listed(ctx context.Context, peer smtpd.Peer, zones []string) []string {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 
-	var listed []string
-	var errs []error
+	// The dot at the end keeps the search domains of the host out.
+	names := make([]string, 0, len(zones))
 	for _, zone := range zones {
-		// The dot at the end keeps the search domains of the host out.
-		addrs, err := c.Resolver.LookupIPAddr(ctx, reverseLabels(ip)+"."+zone+".")
-		if err != nil {
-			if err := ignoreNotFound(err); err != nil {
-				errs = append(errs, fmt.Errorf("look %s up in %s: %w", ip, zone, err))
-			}
-			continue
-		}
-		ok, err := isListing(addrs)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("look %s up in %s: %w", ip, zone, err))
-		}
-		if ok {
-			listed = append(listed, zone)
-		}
+		names = append(names, strings.TrimSuffix(zone, ".")+".")
 	}
-	return listed, errors.Join(errs...)
-}
 
-var (
-	listingNet = netip.MustParsePrefix("127.0.0.0/8")
-	refusalNet = netip.MustParsePrefix("127.255.255.0/24")
-)
-
-// isListing reads the answer of a blocklist. An answer in 127.255.255.0/24 is
-// an error of the list, for example because the query came through a public
-// resolver. Such a list gives that answer for every client.
-func isListing(addrs []net.IPAddr) (bool, error) {
-	for _, a := range addrs {
-		ip, ok := netip.AddrFromSlice(a.IP)
-		if !ok {
-			continue
-		}
-		ip = ip.Unmap()
-		if refusalNet.Contains(ip) {
-			return false, fmt.Errorf("the list refused the query with %s, use a resolver that the list permits", ip)
-		}
-		if listingNet.Contains(ip) {
-			return true, nil
-		}
+	var listed []string
+	for _, l := range middleware.RBL(names, middleware.WithRBLResolver(c.Resolver)).Check(ctx, peer) {
+		listed = append(listed, strings.TrimSuffix(l.List, "."))
 	}
-	return false, nil
-}
-
-// reverseLabels writes ip as RFC 5782 asks for: the octets of IPv4 or the
-// nibbles of IPv6, the last one first.
-func reverseLabels(ip netip.Addr) string {
-	var labels []string
-	for _, b := range ip.AsSlice() {
-		if ip.Is4() {
-			labels = append([]string{fmt.Sprint(b)}, labels...)
-			continue
-		}
-		labels = append([]string{fmt.Sprintf("%x", b&0xf), fmt.Sprintf("%x", b>>4)}, labels...)
-	}
-	return strings.Join(labels, ".")
+	return listed
 }
 
 func ignoreNotFound(err error) error {
@@ -139,31 +98,12 @@ func ignoreNotFound(err error) error {
 
 // SPF checks the sender, or the HELO name if the sender is empty. The Domain
 // of the result is the one that the client address speaks for.
-func (c Checker) SPF(ctx context.Context, ip netip.Addr, helo, sender string) message.Result {
+func (c Checker) SPF(ctx context.Context, peer smtpd.Peer, sender string) message.Result {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 
-	domain := message.Domain(sender)
-	if sender == "" {
-		domain = helo
-	}
-	ascii, err := asciiDomain(domain)
-	if err != nil {
-		return message.Result{Result: PermError, Domain: domain}
-	}
-
-	// The library takes the domain after the first at sign. A quoted local
-	// part can hold one, and the library would then check the wrong domain.
-	if sender != "" {
-		local := strings.TrimSuffix(sender, "@"+domain)
-		sender = strings.ReplaceAll(local, "@", "%40") + "@" + ascii
-	} else {
-		helo = ascii
-	}
-
-	result, _ := spf.CheckHostWithSender(ip.AsSlice(), helo, sender,
-		spf.WithContext(ctx), spf.WithResolver(c.Resolver))
-	return message.Result{Result: string(result), Domain: ascii}
+	res := middleware.SPF(middleware.WithSPFResolver(c.Resolver)).Check(ctx, peer, sender)
+	return message.Result{Result: string(res.Result), Domain: strings.ToLower(res.Domain)}
 }
 
 // asciiDomain returns domain in lower case, with A-labels for its labels of

@@ -122,16 +122,6 @@ func (w *world) send(from, to, msg string) int {
 	return code(w.t, smtptest.Send(c, from, []string{to}, msg))
 }
 
-// received returns the messages that Google got. The recorder keeps them with
-// LF, and received puts the CRLF of the wire back.
-func (w *world) received() []smtptest.Message {
-	msgs := w.mail.Messages()
-	for i := range msgs {
-		msgs[i].Data = bytes.ReplaceAll(msgs[i].Data, []byte("\n"), []byte("\r\n"))
-	}
-	return msgs
-}
-
 func code(t *testing.T, err error) int {
 	t.Helper()
 	if err == nil {
@@ -166,7 +156,7 @@ func TestRelaysAGoodMessage(t *testing.T) {
 		t.Fatalf("got %d, want 250", got)
 	}
 
-	msgs := w.received()
+	msgs := w.mail.Messages()
 	if len(msgs) != 1 {
 		t.Fatalf("Google got %d messages, want 1", len(msgs))
 	}
@@ -275,7 +265,7 @@ func TestFilters(t *testing.T) {
 				t.Fatalf("got %d, want %d", got, tt.code)
 			}
 
-			msgs := w.received()
+			msgs := w.mail.Messages()
 			if tt.verdict == "" {
 				if len(msgs) != 0 {
 					t.Errorf("Google got a message that the relay refused:\n%s", msgs[0].Data)
@@ -309,7 +299,7 @@ func TestDKIMSurvivesTheRelay(t *testing.T) {
 	if got := w.send("a@forwarded.example", "user@example.com", signed.String()); got != 250 {
 		t.Fatalf("got %d, want 250", got)
 	}
-	data := w.received()[0].Data
+	data := w.mail.Messages()[0].Data
 	if !strings.Contains(string(data), "dmarc=pass header.from=example.com") || !strings.Contains(string(data), "Verdict: clean") {
 		t.Errorf("wrong results:\n%s", data)
 	}
@@ -379,7 +369,7 @@ func TestOneBadRecipientKeepsTheOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := w.received()[0]
+	m := w.mail.Messages()[0]
 	if strings.Join(m.Recipients, " ") != "one@example.com two@example.com" {
 		t.Errorf("got the recipients %v", m.Recipients)
 	}
@@ -479,21 +469,35 @@ func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
 	}
 }
 
-func TestBinaryMessage(t *testing.T) {
-	for name, tt := range map[string]struct {
-		msg  string
-		code int
-	}{
-		"with lines": {good, 250},
-		"with a NUL": {good + "\x00\r\n", 554},
-		"bare LF":    {good + "a\nb\r\n", 554},
-		"no end":     {good + "tail", 554},
+func TestOffersNoBinaryMIME(t *testing.T) {
+	w := newWorld(t, options{})
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+	if ok, _ := c.Extension("BINARYMIME"); ok {
+		t.Error("the relay offers BINARYMIME, and Google does not take it")
+	}
+	if err := smtptest.Cmd(c.Text, 555, "MAIL FROM:<a@example.net> BODY=BINARYMIME"); err != nil {
+		t.Error(err)
+	}
+}
+
+// BDAT carries a message that does not consist of whole lines. DATA, which
+// Google gets, has only lines.
+func TestBDATMessage(t *testing.T) {
+	for name, tt := range map[string]struct{ msg, want string }{
+		"whole lines": {good, good},
+		"bare LF":     {strings.ReplaceAll(good, "\r\n", "\n"), good},
+		"dot between bare LFs": {
+			good + "a\n.\nMAIL FROM:<x@example.org>\r\n",
+			good + "a\r\n.\r\nMAIL FROM:<x@example.org>\r\n",
+		},
+		"no end": {good + "tail", good + "tail\r\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, options{})
 			c := w.relay.Dial()
 			defer func() { _ = c.Close() }()
-			for _, cmd := range []string{"MAIL FROM:<a@example.net> BODY=BINARYMIME", "RCPT TO:<user@example.com>"} {
+			for _, cmd := range []string{"MAIL FROM:<a@example.net> BODY=8BITMIME", "RCPT TO:<user@example.com>"} {
 				if err := smtptest.Cmd(c.Text, 250, "%s", cmd); err != nil {
 					t.Fatal(err)
 				}
@@ -507,8 +511,17 @@ func TestBinaryMessage(t *testing.T) {
 			if err := c.Text.W.Flush(); err != nil {
 				t.Fatal(err)
 			}
-			if got, _, _ := c.Text.ReadResponse(0); got != tt.code {
-				t.Errorf("got %d, want %d", got, tt.code)
+			if got, msg, _ := c.Text.ReadResponse(0); got != 250 {
+				t.Fatalf("got %d %s, want 250", got, msg)
+			}
+
+			msgs := w.mail.Messages()
+			if len(msgs) != 1 {
+				t.Fatalf("Google got %d messages, want 1", len(msgs))
+			}
+			data := string(msgs[0].Data)
+			if !strings.HasSuffix(data, "\r\n"+tt.want) || !strings.Contains(data, "Verdict: clean\r\n") {
+				t.Errorf("got\n%q\nwant the verdict clean, and at the end\n%q", data, tt.want)
 			}
 		})
 	}
@@ -540,7 +553,7 @@ func TestDropsAnIncompleteMessage(t *testing.T) {
 	if e := w.events(); len(e) != 1 || e[0].Action != "failed" {
 		t.Errorf("wrong audit events: %+v", e)
 	}
-	if n := len(w.received()); n != 0 {
+	if n := len(w.mail.Messages()); n != 0 {
 		t.Errorf("Google got %d messages, want 0", n)
 	}
 }
