@@ -11,6 +11,7 @@ flowchart LR
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit, and a content scan with [rspamd](https://rspamd.com).
 - Each filter can reject a message, tag it as spam, or be off.
+- Each mailbox can have its own destination: a Maildir, a program, another address, or another server.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - One static binary and one TOML file. There is no database and no queue.
 
@@ -18,7 +19,7 @@ It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/sm
 
 ## How it works
 
-The relay opens a transaction with the upstream while the sender waits. The sender gets the answer of the upstream to each recipient and to the message. As a result, the relay never holds a message that it accepted, and it never sends a bounce. If the upstream is not reachable, the sender gets a temporary error and tries again later.
+The relay opens a transaction with the upstream while the sender waits. The sender gets the answer of the upstream to each recipient and to the message. As a result, the relay has no queue, and it never sends a bounce. If the upstream is not reachable, the sender gets a temporary error and tries again later.
 
 The relay does not change the fields and the body that a DKIM signature covers. It adds these fields at the top:
 
@@ -64,7 +65,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
    sudo systemctl enable --now mxgate
    ```
 
-6. Make sure that the host can reach the upstream. Do this while the service runs, because systemd gives the certificate only to a running service.
+6. Make sure that the host can reach the upstream and each destination of `routes`. Do this while the service runs, because systemd gives the certificate only to a running service.
 
    ```sh
    sudo mxgate -check
@@ -115,6 +116,7 @@ max_hops = 50
 | `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
 | `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
 | `mailboxes` | | The mailboxes of a domain. See [Mailboxes](#mailboxes). |
+| `routes` | | Mailboxes that do not go to the upstream. See [Routes](#routes). |
 | `spool_dir` | system default | Directory for the message that is in transfer. |
 | `shutdown_timeout` | `30s` | Time that open sessions get at a stop. |
 | `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
@@ -124,11 +126,11 @@ max_hops = 50
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
-| `upstream.addresses` | | Mail servers that get the messages, as `host:port`. The relay tries them in order. |
+| `upstream.addresses` | | Mail servers that get the messages, as `host:port`. The relay tries them in order. The other `upstream` keys also apply to the servers of `routes`. |
 | `upstream.require_tls` | `true` | Refuse an upstream without STARTTLS. The relay always validates the certificate if there is one. |
 | `upstream.connect_timeout` | `15s` | Time for a connection. |
 | `upstream.command_timeout` | `1m` | Time for each command. |
-| `upstream.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. |
+| `upstream.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. It is also the time that a `command` of `routes` can run. |
 | `dns.server` | system default | `host:port` of a resolver. |
 | `dns.timeout` | `10s` | Time for each check, with all of its lookups. |
 | `limits.max_connections` | `100` | Open connections. |
@@ -163,6 +165,69 @@ The relay asks the upstream about each recipient, and the sender gets the answer
 The upstream still gives its answer to each mailbox that the relay takes.
 
 Some servers accept each recipient and send a bounce later. Behind the relay, such a server sends the bounce for an unknown mailbox. If your upstream does this, list the mailboxes here.
+
+### Routes
+
+A mailbox goes to the upstream if it has no route. Each route has exactly one destination:
+
+```toml
+[routes]
+"alice@example.com" = { maildir = "/var/mail/alice" }
+"tickets@example.com" = { command = ["/usr/local/bin/new-ticket", "--queue", "support"] }
+"bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
+"sales@example.com" = { smtp = ["mail.example.net:25"] }
+```
+
+| Key | Destination |
+|---|---|
+| `maildir` | A Maildir on this host. The relay makes the last directory of the path, but not its parent. |
+| `command` | A program on this host. It gets the message on its standard input. |
+| `forward` | Another address. The relay sends the message to the MX hosts of its domain. |
+| `smtp` | Other mail servers, as `host:port`. The relay tries them in order, and the address of the recipient stays the same. |
+| `sender` | Only for `forward`: the envelope sender of the forwarded message. |
+| `require_tls` | Only for `forward` and `smtp`: replaces `upstream.require_tls`. |
+
+- The filters come first, also for a mailbox with a route.
+- A route for `alice` also takes mail for `alice+news`, if that address has no route of its own.
+- The relay takes mail for a mailbox with a route, also if the list in [`mailboxes`](#mailboxes) does not hold it.
+- The upstream does not see this mail, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
+
+The sender gets one answer to a message, so all recipients of a transaction must have the same destination. If a message has recipients with different destinations, the relay takes the ones that match the first recipient. The others get `452`, and the sender sends the message to them in a new transaction. Some senders wait some minutes before they do this.
+
+#### Maildir
+
+The files belong to the user of the service, and only that user can read them. Run the relay and the IMAP server as the same user. The systemd unit gives the relay a user of its own and write access to `/var/lib/mxgate` only. Change this with `systemctl edit mxgate`, for example:
+
+```ini
+[Service]
+DynamicUser=no
+User=vmail
+ReadWritePaths=/var/mail
+```
+
+#### Command
+
+The program gets the message with `LF` line endings and a `Return-Path` field. The environment holds `PATH`, `SENDER` and `RECIPIENT`. No shell reads the command.
+
+| Exit status | Answer to the sender |
+|---|---|
+| 0 | The message is delivered. |
+| 65, 67, 69, 77 | A permanent error. These are `EX_DATAERR`, `EX_NOUSER`, `EX_UNAVAILABLE` and `EX_NOPERM`. |
+| Each other status | A temporary error. The sender tries again later. |
+
+The sender waits while the program runs. If the connection ends before the answer, the sender sends the message again, so the program can get a message two times. After an error, the log holds the first 1024 bytes of the standard error of the program.
+
+CAUTION: The sender chooses `SENDER` and the part after the `+` in `RECIPIENT`. In a shell script, put these variables in double quotes.
+
+The program runs with the limits of the systemd unit. It cannot use `sudo`, for example.
+
+#### Forward
+
+The server of the new address does its SPF check on the address of the relay. The original sender does not permit this address, so the check fails. Some servers then refuse a message without a DKIM signature. The original sender gets this refusal.
+
+If you set `sender` to an address of your own domain, the SPF check can pass. The SPF record of that domain must permit the relay. Bounces that the other server sends later then go to `sender`, and not to the original sender.
+
+CAUTION: The relay also forwards messages with the verdict `spam`. Many of them harm the reputation of your IP address. Set the filters to `reject` before you forward much mail.
 
 ### Filters
 
@@ -227,13 +292,13 @@ Each line is one record of `log/slog`, by default as a JSON object. `msg` holds 
 
 | Action | Meaning |
 |---|---|
-| `accepted` | The upstream took the message. |
+| `accepted` | The destination took the message. |
 | `rejected` | The sender got a permanent error. |
 | `deferred` | The sender got a temporary error. |
 | `failed` | The message did not arrive whole, or the relay had an internal error. |
 | `aborted` | The sender stopped before the message. |
 
-An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. It also holds the reply of the upstream. `id` is the same value as in the `Received` field.
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. `upstream` is the destination: a server, `maildir:` with a path, or `command:` with a program. `upstream_reply` is its reply. `id` is the same value as in the `Received` field.
 
 This command shows what the relay rejected:
 
@@ -247,7 +312,7 @@ The audit log holds no subject and no content. It does hold e-mail addresses and
 
 - The relay is for incoming mail only. Send outgoing mail directly through your mail server.
 - The relay does not offer `BINARYMIME`, because it sends each message to the upstream with `DATA`. A sender then sends the message in another form.
-- All domains use the same upstream.
+- Mail without a route goes to the same upstream for all domains.
 - The relay writes no ARC headers.
 
 ## Development

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/net/idna"
 )
 
 // Action is what the relay does with a message that a filter matches.
@@ -46,18 +49,21 @@ type Config struct {
 	Domains  []string `toml:"domains"`
 	// Mailboxes holds the local parts of the addresses that exist, by domain.
 	// The upstream decides for a domain without an entry.
-	Mailboxes       map[string][]string `toml:"mailboxes"`
-	SpoolDir        string              `toml:"spool_dir"`
-	ShutdownTimeout Duration            `toml:"shutdown_timeout"`
-	Log             Log                 `toml:"log"`
-	Audit           Audit               `toml:"audit"`
-	TLS             TLS                 `toml:"tls"`
-	Upstream        Upstream            `toml:"upstream"`
-	DNS             DNS                 `toml:"dns"`
-	Limits          Limits              `toml:"limits"`
-	RateLimit       RateLimit           `toml:"rate_limit"`
-	Headers         Headers             `toml:"headers"`
-	Filter          Filter              `toml:"filter"`
+	Mailboxes map[string][]string `toml:"mailboxes"`
+	// Routes holds the destination of each mailbox that does not go to the
+	// upstream, by address.
+	Routes          map[string]Route `toml:"routes"`
+	SpoolDir        string           `toml:"spool_dir"`
+	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
+	Log             Log              `toml:"log"`
+	Audit           Audit            `toml:"audit"`
+	TLS             TLS              `toml:"tls"`
+	Upstream        Upstream         `toml:"upstream"`
+	DNS             DNS              `toml:"dns"`
+	Limits          Limits           `toml:"limits"`
+	RateLimit       RateLimit        `toml:"rate_limit"`
+	Headers         Headers          `toml:"headers"`
+	Filter          Filter           `toml:"filter"`
 }
 
 // Duration is a time.Duration that the file holds as a string, such as "30s".
@@ -118,7 +124,44 @@ type Upstream struct {
 	DataTimeout    Duration `toml:"data_timeout"`
 }
 
-// DNS configures the lookups of the filters.
+// Route is the destination of one mailbox. Exactly one of Maildir, Command,
+// Forward and SMTP is set.
+type Route struct {
+	// Maildir is the path of a Maildir on this host.
+	Maildir string `toml:"maildir"`
+	// Command is a program with its arguments. It reads the message from its
+	// standard input.
+	Command []string `toml:"command"`
+	// Forward is an address at another domain. The relay sends the message to
+	// the mail servers of that domain.
+	Forward string `toml:"forward"`
+	// Sender replaces the envelope sender of a forward, so that its SPF check
+	// can pass. The null sender stays.
+	Sender string `toml:"sender"`
+	// SMTP holds the "host:port" of servers. The relay tries them in order.
+	SMTP []string `toml:"smtp"`
+	// RequireTLS is for Forward and SMTP. Without it, the value of the
+	// upstream applies.
+	RequireTLS *bool `toml:"require_tls"`
+}
+
+// Route returns the route of the mailbox rcpt. A route also takes mail with a
+// tag, such as alice+news, if that address has no route of its own.
+func (c *Config) Route(rcpt string) (Route, bool) {
+	rcpt = strings.ToLower(rcpt)
+	if route, ok := c.Routes[rcpt]; ok {
+		return route, true
+	}
+	at := strings.LastIndex(rcpt, "@")
+	if at < 0 {
+		return Route{}, false
+	}
+	base, _, _ := strings.Cut(rcpt[:at], "+")
+	route, ok := c.Routes[base+rcpt[at:]]
+	return route, ok
+}
+
+// DNS configures the lookups of the relay.
 type DNS struct {
 	// Server is the "host:port" of a resolver. Empty means the resolver of
 	// the system.
@@ -283,10 +326,37 @@ func Parse(r io.Reader) (*Config, error) {
 	if c.Mailboxes, err = lowerMailboxes(c.Mailboxes); err != nil {
 		return nil, err
 	}
+	if c.Routes, err = normalRoutes(c.Routes); err != nil {
+		return nil, err
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// normalRoutes gives each address and each path the form that the relay
+// compares and sends.
+func normalRoutes(in map[string]Route) (map[string]Route, error) {
+	out := make(map[string]Route, len(in))
+	for addr, route := range in {
+		addr = strings.ToLower(addr)
+		if _, ok := out[addr]; ok {
+			return nil, fmt.Errorf("routes: %q is there two times, remove one of them", addr)
+		}
+		if route.Maildir != "" {
+			route.Maildir = filepath.Clean(route.Maildir)
+		}
+		var err error
+		if route.Forward, err = asciiDomain(route.Forward); err != nil {
+			return nil, fmt.Errorf("routes: %q: forward: %w", addr, err)
+		}
+		if route.Sender, err = asciiDomain(route.Sender); err != nil {
+			return nil, fmt.Errorf("routes: %q: sender: %w", addr, err)
+		}
+		out[addr] = route
+	}
+	return out, nil
 }
 
 func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
@@ -326,6 +396,11 @@ func (c *Config) validate() error {
 			if name == "" || strings.ContainsAny(name, "@ ") {
 				return fmt.Errorf("mailboxes: %q is not the name of a mailbox, write only the part before the at sign", name)
 			}
+		}
+	}
+	for addr, route := range c.Routes {
+		if err := c.validateRoute(addr, route); err != nil {
+			return fmt.Errorf("routes: %q: %w", addr, err)
 		}
 	}
 	for key, format := range map[string]string{"log.format": c.Log.Format, "audit.format": c.Audit.Format} {
@@ -393,6 +468,76 @@ func (c *Config) validate() error {
 		}
 	}
 	return c.Filter.validate()
+}
+
+func (c *Config) validateRoute(addr string, r Route) error {
+	if !isAddress(addr) || !slices.Contains(c.Domains, domainOf(addr)) {
+		return errors.New("write a whole address, such as alice@example.com, with a domain that is in domains")
+	}
+
+	set := 0
+	for _, isSet := range []bool{r.Maildir != "", len(r.Command) > 0, r.Forward != "", len(r.SMTP) > 0} {
+		if isSet {
+			set++
+		}
+	}
+	if set != 1 {
+		return errors.New("set exactly one of maildir, command, forward and smtp")
+	}
+
+	if r.Maildir != "" && !filepath.IsAbs(r.Maildir) {
+		return fmt.Errorf("maildir is %q, use a path that starts with a slash", r.Maildir)
+	}
+	if len(r.Command) > 0 && !filepath.IsAbs(r.Command[0]) {
+		return fmt.Errorf("command starts with %q, use the path of the program, with a slash at the start", r.Command[0])
+	}
+	if r.Forward != "" && !isAddress(r.Forward) {
+		return fmt.Errorf("forward is %q, use an address such as alice@example.org", r.Forward)
+	}
+	isOwn := func(domain string) bool {
+		ascii, err := asciiDomain(domain)
+		return err == nil && ascii == domainOf(r.Forward)
+	}
+	if r.Forward != "" && slices.ContainsFunc(c.Domains, isOwn) {
+		return fmt.Errorf("forward is %q, and its domain is in domains, so the message comes back to the relay. Give this mailbox the destination of that address", r.Forward)
+	}
+	if r.Sender != "" && (r.Forward == "" || !isAddress(r.Sender)) {
+		return errors.New("sender must be an address, and it needs forward")
+	}
+	if r.RequireTLS != nil && r.Forward == "" && len(r.SMTP) == 0 {
+		return errors.New("require_tls needs forward or smtp")
+	}
+	for _, a := range r.SMTP {
+		if !isHostPort(a) {
+			return fmt.Errorf("smtp: %q must have the form host:port", a)
+		}
+	}
+	return nil
+}
+
+// asciiDomain writes an international domain of addr in the form that DNS uses.
+func asciiDomain(addr string) (string, error) {
+	at := strings.LastIndex(addr, "@")
+	domain := addr[at+1:]
+	if !strings.ContainsFunc(domain, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return addr, nil
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a domain, correct it: %w", domain, err)
+	}
+	return addr[:at+1] + ascii, nil
+}
+
+func domainOf(addr string) string {
+	return strings.ToLower(addr[strings.LastIndex(addr, "@")+1:])
+}
+
+// isAddress reports whether s is an address without a display name and without
+// brackets.
+func isAddress(s string) bool {
+	a, err := mail.ParseAddress(s)
+	return err == nil && a.Address == s
 }
 
 func isHostPort(s string) bool {

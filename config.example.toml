@@ -67,6 +67,14 @@ verdict = true
 [mailboxes]
 # "example.com" = ["alice", "sales"]
 
+# The mailboxes that do not go to the upstream. Each route has exactly one of
+# maildir, command, forward and smtp.
+[routes]
+# "alice@example.com" = { maildir = "/var/mail/alice" }
+# "tickets@example.com" = { command = ["/usr/local/bin/new-ticket"] }
+# "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
+# "sales@example.com" = { smtp = ["mail.example.net:25"] }
+
 # The action of a filter is "off", "tag" or "reject".
 [filter]
 spf = "tag"

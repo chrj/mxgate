@@ -1,0 +1,228 @@
+package relay
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chrj/smtpd/v2"
+	"github.com/chrj/smtpd/v2/smtptest"
+
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/dnstest"
+)
+
+// other is a second mail server, which the relay knows as mx.example.org.
+type other struct {
+	*smtptest.Server
+	mail smtptest.Recorder
+}
+
+func newOther(t *testing.T, faults ...smtptest.Fault) *other {
+	t.Helper()
+	o := &other{}
+	o.Server = smtptest.NewUnstartedServer(o.mail.Handler)
+	o.Config.Use(smtptest.Inject(faults...))
+	o.StartSTARTTLS()
+	t.Cleanup(o.Close)
+	return o
+}
+
+// connect makes the relay reach o at each address of mx.example.org.
+func (w *world) connect(o *other) {
+	d := &w.app.Router.Dialer
+	d.TLSConfig.RootCAs.AddCert(o.Certificate())
+	d.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "mx.example.org:") {
+			addr = o.Addr
+		}
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+}
+
+func routes(m map[string]config.Route) options {
+	return options{
+		config: func(c *config.Config) { c.Routes = m },
+		dns:    func(r *dnstest.Resolver) { r.MX = map[string][]net.MX{"example.org": {{Host: "mx.example.org."}}} },
+	}
+}
+
+func TestRemoteRoutes(t *testing.T) {
+	forward := config.Route{Forward: "Alice@example.org"}
+	rewrite := config.Route{Forward: "Alice@example.org", Sender: "relay@example.com"}
+	tests := map[string]struct {
+		route             config.Route
+		from              string
+		wantFrom, wantFor string
+	}{
+		"forward":             {forward, "a@example.net", "a@example.net", "Alice@example.org"},
+		"forward, own sender": {rewrite, "a@example.net", "relay@example.com", "Alice@example.org"},
+		"forward of a bounce": {rewrite, "", "", "Alice@example.org"},
+		"smtp":                {config.Route{SMTP: []string{"mx.example.org:2525"}}, "a@example.net", "a@example.net", "alice+x@example.com"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			o := newOther(t)
+			w := newWorld(t, routes(map[string]config.Route{"alice@example.com": tt.route}))
+			w.connect(o)
+
+			if got := w.send(tt.from, "alice+x@example.com", good); got != 250 {
+				t.Fatalf("got %d, want 250", got)
+			}
+			msgs := o.mail.Messages()
+			if len(msgs) != 1 || msgs[0].Sender != tt.wantFrom || msgs[0].Recipients[0] != tt.wantFor {
+				t.Fatalf("got %+v, want one message from %q for %q", msgs, tt.wantFrom, tt.wantFor)
+			}
+			if data := string(msgs[0].Data); !strings.HasSuffix(data, good) || !strings.Contains(data, "Verdict: clean") {
+				t.Errorf("wrong message:\n%s", data)
+			}
+			if n := len(w.upstream.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with the upstream, want 0", n)
+			}
+			if e := w.events(); len(e) != 1 || e[0].Action != "accepted" || e[0].Recipients[0] != "alice+x@example.com" || !strings.HasPrefix(e[0].Upstream, "mx.example.org:") {
+				t.Errorf("wrong audit events: %+v", e)
+			}
+		})
+	}
+}
+
+func TestForwardGivesTheAnswerOfTheServer(t *testing.T) {
+	o := newOther(t, smtptest.Fault{At: smtptest.AtRcpt, Reply: smtpd.Error{Code: 550, Message: "No such user"}})
+	w := newWorld(t, routes(map[string]config.Route{"alice@example.com": {Forward: "alice@example.org"}}))
+	w.connect(o)
+	if got := w.send("a@example.net", "alice@example.com", good); got != 550 {
+		t.Errorf("got %d, want 550", got)
+	}
+}
+
+func TestLocalRoutes(t *testing.T) {
+	dir := t.TempDir()
+	tests := map[string]struct {
+		route   config.Route
+		msg     string
+		code    int
+		dest    string
+		pattern string // the file that holds the message
+	}{
+		"maildir":         {config.Route{Maildir: filepath.Join(dir, "m")}, good, 250, "maildir:" + filepath.Join(dir, "m"), "m/new/*"},
+		"command":         {config.Route{Command: []string{"/bin/sh", "-c", `cat > "$0"`, filepath.Join(dir, "out")}}, good, 250, "command:/bin/sh", "out"},
+		"command refuses": {config.Route{Command: []string{"/bin/sh", "-c", "exit 67"}}, good, 554, "command:/bin/sh", ""},
+		"command fails":   {config.Route{Command: []string{"/bin/sh", "-c", "exit 1"}}, good, 451, "command:/bin/sh", ""},
+		"filter refuses":  {config.Route{Maildir: filepath.Join(dir, "f")}, strings.Replace(good, "a@example.net", "ceo@example.com", 1), 550, "", ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, routes(map[string]config.Route{"alice@example.com": tt.route}))
+			if got := w.send("a@example.net", "alice@example.com", tt.msg); got != tt.code {
+				t.Fatalf("got %d, want %d", got, tt.code)
+			}
+			if e := w.events(); len(e) != 1 || e[0].Upstream != tt.dest {
+				t.Errorf("got %+v, want one audit event with the destination %q", e, tt.dest)
+			}
+			if tt.pattern == "" {
+				if _, err := os.Stat(filepath.Join(dir, "f")); err == nil {
+					t.Error("the refused message reached the Maildir")
+				}
+				return
+			}
+			found, err := filepath.Glob(filepath.Join(dir, tt.pattern))
+			if err != nil || len(found) != 1 {
+				t.Fatalf("got the files %q, %v, want one", found, err)
+			}
+			data, err := os.ReadFile(found[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			if !strings.HasPrefix(got, "Return-Path: <a@example.net>\nAuthentication-Results: ") || !strings.HasSuffix(got, strings.ReplaceAll(good, "\r\n", "\n")) {
+				t.Errorf("wrong message:\n%s", got)
+			}
+		})
+	}
+}
+
+// The client gets one reply to a message, so each destination needs a
+// transaction of its own.
+func TestRecipientsWithDifferentDestinations(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "alice")
+	o := routes(map[string]config.Route{"alice@example.com": {Maildir: dir}})
+	base := o.config
+	o.config = func(c *config.Config) {
+		base(c)
+		c.Limits.MaxRejectedRecipients = 1
+	}
+	w := newWorld(t, o)
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+
+	for _, step := range []struct {
+		code int
+		cmd  string
+	}{
+		{250, "EHLO client.example.net"},
+		{250, "MAIL FROM:<a@example.net>"},
+		{250, "RCPT TO:<bob@example.com>"},
+		{452, "RCPT TO:<alice@example.com>"},
+		{452, "RCPT TO:<Alice@example.com>"},
+		{250, "RCPT TO:<carol@example.com>"}, // 452 is not a refused recipient
+		{354, "DATA"},
+		{250, good + "."},
+		{250, "MAIL FROM:<a@example.net>"},
+		{250, "RCPT TO:<alice@example.com>"},
+		{354, "DATA"},
+		{250, good + "."},
+	} {
+		if err := smtptest.Cmd(c.Text, step.code, "%s", step.cmd); err != nil {
+			t.Fatalf("%.40q: %v", step.cmd, err)
+		}
+	}
+
+	if msgs := w.mail.Messages(); len(msgs) != 1 || strings.Join(msgs[0].Recipients, " ") != "bob@example.com carol@example.com" {
+		t.Errorf("got %+v, want one message for bob and carol", msgs)
+	}
+	if found, _ := filepath.Glob(filepath.Join(dir, "new", "*")); len(found) != 1 {
+		t.Errorf("got the files %q, want one", found)
+	}
+}
+
+// A destination that refused each recipient does not hold the transaction.
+func TestNextDestinationAfterARefusal(t *testing.T) {
+	o := routes(map[string]config.Route{"alice@example.com": {Maildir: filepath.Join(t.TempDir(), "alice")}})
+	o.faults = []smtptest.Fault{{At: smtptest.AtRcpt, Reply: smtpd.Error{Code: 550, Message: "No such user"}}}
+	w := newWorld(t, o)
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+	for _, step := range []struct {
+		code int
+		cmd  string
+	}{
+		{250, "EHLO client.example.net"},
+		{250, "MAIL FROM:<a@example.net>"},
+		{550, "RCPT TO:<unknown@example.com>"},
+		{250, "RCPT TO:<alice@example.com>"},
+	} {
+		if err := smtptest.Cmd(c.Text, step.code, "%s", step.cmd); err != nil {
+			t.Fatalf("%q: %v", step.cmd, err)
+		}
+	}
+}
+
+// A route makes its mailbox exist, also if the list of the domain does not
+// hold it.
+func TestRouteAndMailboxes(t *testing.T) {
+	o := routes(map[string]config.Route{"alice@example.com": {Maildir: filepath.Join(t.TempDir(), "alice")}})
+	base := o.config
+	o.config = func(c *config.Config) {
+		base(c)
+		c.Mailboxes = map[string][]string{"example.com": {"bob"}}
+	}
+	w := newWorld(t, o)
+	for to, want := range map[string]int{"alice@example.com": 250, "Alice+news@example.com": 250, "bob@example.com": 250, "carol@example.com": 550} {
+		if got := w.send("a@example.net", to, good); got != want {
+			t.Errorf("%s: got %d, want %d", to, got, want)
+		}
+	}
+}

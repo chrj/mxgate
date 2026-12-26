@@ -22,6 +22,7 @@ import (
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/relay"
+	"github.com/chrj/mxgate/internal/route"
 	"github.com/chrj/mxgate/internal/rspamd"
 	"github.com/chrj/mxgate/internal/upstream"
 )
@@ -45,7 +46,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mxgate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", "/etc/mxgate/config.toml", "path of the configuration file")
-	checkOnly := fs.Bool("check", false, "check the configuration, the TLS session with each upstream, and rspamd if it is on, then stop")
+	checkOnly := fs.Bool("check", false, "check the configuration, the TLS session with each upstream, the routes, and rspamd if it is on, then stop")
 	showVersion := fs.Bool("version", false, "print the version, then stop")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -63,19 +64,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dialer := upstream.Dialer{Config: cfg.Upstream, Hello: cfg.Hostname}
+	dns := resolver(cfg.DNS)
+	router := route.Router{Config: cfg, Dialer: upstream.Dialer{Config: cfg.Upstream, Hello: cfg.Hostname}, Resolver: dns}
 	scanner := rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()}
 
 	if *checkOnly {
-		if err := dialer.Probe(ctx); err != nil {
-			return fmt.Errorf("the configuration is valid, but an upstream is not reachable. Make sure that the network of this host permits outgoing connections to each address in upstream.addresses: %w", err)
+		if err := router.Probe(ctx); err != nil {
+			return fmt.Errorf("the configuration is valid, but a destination is not ready. Make sure that the network of this host permits outgoing connections to each server: %w", err)
 		}
 		if cfg.Filter.Rspamd.Action != config.Off {
 			if err := scanner.Ping(ctx); err != nil {
 				return fmt.Errorf("the configuration is valid, but rspamd does not answer. Make sure that its normal worker listens at filter.rspamd.url: %w", err)
 			}
 		}
-		_, err := fmt.Fprintln(stdout, "The configuration is valid, and each server answers.")
+		_, err := fmt.Fprintln(stdout, "The configuration is valid, and each destination is ready.")
 		return err
 	}
 
@@ -83,10 +85,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if tlsConfig == nil {
 		logger.Warn("tls.cert_file is not set, so the relay takes mail without encryption")
 	}
-	return serve(ctx, cfg, tlsConfig, dialer, scanner, logger)
+	return serve(ctx, cfg, tlsConfig, dns, router, scanner, logger)
 }
 
-func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dialer upstream.Dialer, scanner rspamd.Client, logger *slog.Logger) error {
+func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *net.Resolver, router route.Router, scanner rspamd.Client, logger *slog.Logger) error {
 	auditOut := os.Stdout
 	if cfg.Audit.File != "-" {
 		f, err := os.OpenFile(filepath.Clean(cfg.Audit.File), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -104,14 +106,14 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, diale
 	r := &relay.Relay{
 		Config: cfg,
 		Checker: check.Checker{
-			Resolver:          resolver(cfg.DNS),
+			Resolver:          dns,
 			Timeout:           cfg.DNS.Timeout.D(),
 			MaxDKIMSignatures: cfg.Limits.MaxDKIMSignatures,
 		},
-		Rspamd:   scanner,
-		Upstream: dialer,
-		Audit:    audit.New(newHandler(cfg.Audit.Format, auditOut, slog.LevelInfo)),
-		Logger:   logger,
+		Rspamd: scanner,
+		Router: router,
+		Audit:  audit.New(newHandler(cfg.Audit.Format, auditOut, slog.LevelInfo)),
+		Logger: logger,
 	}
 	srv := &smtpd.Server{TLSConfig: tlsConfig}
 	r.Install(srv)
