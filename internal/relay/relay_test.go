@@ -270,6 +270,53 @@ func TestMailboxes(t *testing.T) {
 	}
 }
 
+// The reply to a client that a filter refuses must not show which mailboxes
+// exist.
+func TestFiltersHideTheMailboxes(t *testing.T) {
+	tests := map[string]struct {
+		config func(*config.Config)
+		dns    func(*dnstest.Resolver)
+		code   int
+	}{
+		"blocked network": {config: func(c *config.Config) {
+			c.Filter.BlockedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+		}, code: 554},
+		"blocked sender": {config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"example.net"} }, code: 554},
+		"listed": {
+			config: func(c *config.Config) { c.Filter.RBL.Action = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} },
+			code:   554,
+		},
+		"no reverse name": {
+			config: func(c *config.Config) { c.Filter.NoReverseDNS = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.PTR = nil },
+			code:   554,
+		},
+		"SPF": {
+			config: func(c *config.Config) { c.Filter.SPF = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.TXT["example.net"] = []string{"v=spf1 -all"} },
+			code:   550,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{dns: tt.dns, config: func(c *config.Config) {
+				c.Mailboxes = map[string][]string{"example.com": {"alice"}}
+				tt.config(c)
+			}})
+			for _, to := range []string{"alice@example.com", "carol@example.com"} {
+				if got := w.send("a@example.net", to, good); got != tt.code {
+					t.Errorf("%s: got %d, want %d", to, got, tt.code)
+				}
+			}
+			e := w.events()
+			if len(e) != 2 || e[0].Error != e[1].Error {
+				t.Errorf("want the same reply for both mailboxes, got %+v", e)
+			}
+		})
+	}
+}
+
 func TestFilters(t *testing.T) {
 	listed := func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} }
 	forged := strings.Replace(good, "a@example.net", "ceo@example.com", 1)

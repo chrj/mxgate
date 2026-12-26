@@ -219,18 +219,29 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 	return clientError(err)
 }
 
-// checkEnvelope applies the filters that need no message.
+// checkEnvelope makes the decisions that need no message. The mailbox comes
+// last, so that a client that a filter refuses does not learn which mailboxes
+// exist.
 func (r *Relay) checkEnvelope(s *session, rcpt string) error {
+	if !containsFold(r.Config.Domains, strings.ToLower(message.Domain(rcpt))) {
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
+	}
+	if !s.trusted {
+		if err := r.filterEnvelope(s, rcpt); err != nil {
+			return err
+		}
+	}
+	if !hasMailbox(r.Config.Mailboxes, rcpt) {
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
+	}
+	return nil
+}
+
+// filterEnvelope applies the filters that need no message.
+func (r *Relay) filterEnvelope(s *session, rcpt string) error {
 	f := r.Config.Filter
-	domain := strings.ToLower(message.Domain(rcpt))
 
 	switch {
-	case !containsFold(r.Config.Domains, domain):
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
-	case !hasMailbox(r.Config.Mailboxes, rcpt):
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
-	case s.trusted:
-		return nil
 	case contains(f.BlockedNetworks, s.ip):
 		return blocked("The network of " + s.ip.String() + " is blocked here")
 	case matchesAddress(f.BlockedSenders, s.tx.sender):
