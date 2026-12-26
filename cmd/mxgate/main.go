@@ -11,9 +11,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/chrj/smtpd/v2"
@@ -21,6 +23,8 @@ import (
 	"github.com/chrj/mxgate/internal/audit"
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/metrics"
+	"github.com/chrj/mxgate/internal/monitor"
 	"github.com/chrj/mxgate/internal/relay"
 	"github.com/chrj/mxgate/internal/route"
 	"github.com/chrj/mxgate/internal/rspamd"
@@ -103,6 +107,8 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		auditOut = f
 	}
 
+	set := metrics.New(version)
+	router.Dialer.Metrics = set
 	r := &relay.Relay{
 		Config: cfg,
 		Checker: check.Checker{
@@ -110,10 +116,11 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 			Timeout:           cfg.DNS.Timeout.D(),
 			MaxDKIMSignatures: cfg.Limits.MaxDKIMSignatures,
 		},
-		Rspamd: scanner,
-		Router: router,
-		Audit:  audit.New(newHandler(cfg.Audit.Format, auditOut, slog.LevelInfo)),
-		Logger: logger,
+		Rspamd:  scanner,
+		Router:  router,
+		Audit:   audit.New(newHandler(cfg.Audit.Format, auditOut, slog.LevelInfo)),
+		Logger:  logger,
+		Metrics: set,
 	}
 	srv := &smtpd.Server{TLSConfig: tlsConfig}
 	r.Install(srv)
@@ -125,6 +132,21 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 	logger.Info("the relay started", "version", version, "listen", ln.Addr().String(),
 		"hostname", cfg.Hostname, "domains", cfg.Domains, "upstreams", cfg.Upstream.Addresses)
 
+	var stopping atomic.Bool
+	if cfg.HTTP.Listen != "" {
+		ready := func() error {
+			if stopping.Load() {
+				return errors.New("the relay stops")
+			}
+			return r.Ready()
+		}
+		stop, err := serveHTTP(ctx, cfg.HTTP.Listen, monitor.NewServer(ready, set, logger), logger)
+		if err != nil {
+			return errors.Join(err, ln.Close())
+		}
+		defer stop()
+	}
+
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -134,6 +156,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 	case <-ctx.Done():
 	}
 
+	stopping.Store(true)
 	logger.Info("the relay stops and waits for the open sessions", "timeout", cfg.ShutdownTimeout.D())
 	// ctx ended with the signal, so the wait needs a context of its own.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout.D())
@@ -145,6 +168,30 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		return fmt.Errorf("serve on %s: %w", cfg.Listen, err)
 	}
 	return nil
+}
+
+// serveHTTP starts srv and returns a function that stops it. A later fault of srv
+// does not stop the mail, so it goes to the log only.
+func serveHTTP(ctx context.Context, addr string, srv *http.Server, logger *slog.Logger) (func(), error) {
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on http.listen %s: %w", addr, err)
+	}
+	logger.Info("the health checks and the metrics are ready", "listen", ln.Addr().String())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("the server for the health checks and the metrics stopped, restart the relay", "listen", addr, "error", err)
+		}
+	}()
+	return func() {
+		if err := srv.Close(); err != nil {
+			logger.Warn("the server for the health checks and the metrics did not close", "error", err)
+		}
+		<-done
+	}, nil
 }
 
 // serverTLS returns nil if the configuration holds no certificate.

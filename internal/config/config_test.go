@@ -205,6 +205,7 @@ func TestParseRefuses(t *testing.T) {
 		"bad format":           {minimal + "[audit]\nformat = 'xml'", "audit.format"},
 		"bad prefix":           {minimal + "[headers]\nprefix = 'Received'", "headers.prefix"},
 		"zero limit":           {minimal + "[limits]\nmax_hops = 0", "limits.max_hops"},
+		"http without a host":  {minimal + "[http]\nlisten = '9090'", "http.listen"},
 		"rate of zero":         {minimal + "[rate_limit]\nper_second = 0", "rate_limit.per_second"},
 		"rate of nan":          {minimal + "[rate_limit]\nper_second = nan", "rate_limit.per_second"},
 		"rate of inf":          {minimal + "[rate_limit]\nper_second = inf", "rate_limit.per_second"},

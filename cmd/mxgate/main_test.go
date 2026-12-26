@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"net/smtp"
 	"os"
 	"path/filepath"
@@ -38,17 +40,39 @@ func TestRunRefusesABadConfiguration(t *testing.T) {
 	}
 }
 
-func TestRunServesAndStops(t *testing.T) {
+// freeAddr returns a local address that nothing listens on.
+func freeAddr(t *testing.T) string {
+	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
+}
+
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+func TestRunServesAndStops(t *testing.T) {
+	addr, httpAddr := freeAddr(t), freeAddr(t)
 	// The relay asks this closed port for DNS, so the test needs no network.
-	path := writeConfig(t, "listen = '"+addr+"'\n"+minimal+"[dns]\nserver = '127.0.0.1:1'\ntimeout = '100ms'")
+	path := writeConfig(t, "listen = '"+addr+"'\n"+minimal+"[dns]\nserver = '127.0.0.1:1'\ntimeout = '100ms'\n[http]\nlisten = '"+httpAddr+"'")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -56,6 +80,7 @@ func TestRunServesAndStops(t *testing.T) {
 	go func() { done <- run(ctx, []string{"-config", path}, &stdout, &stderr) }()
 
 	var c *smtp.Client
+	var err error
 	for range 100 {
 		if c, err = smtp.Dial(addr); err == nil {
 			break
@@ -69,11 +94,32 @@ func TestRunServesAndStops(t *testing.T) {
 	if err := c.Hello("client.example.net"); err != nil {
 		t.Error(err)
 	}
+	if code, body := get(t, "http://"+httpAddr+"/readyz"); code != 200 {
+		t.Errorf("/readyz: got %d %q, want 200", code, body)
+	}
+	if code, body := get(t, "http://"+httpAddr+"/metrics"); code != 200 || !strings.Contains(body, "mxgate_connections_open 1\n") {
+		t.Errorf("/metrics: got %d without the open connection:\n%s", code, body)
+	}
+
+	// The relay waits for the open session, and it takes no new ones.
+	cancel()
+	code, body := 0, ""
+	for range 100 {
+		if code, body = get(t, "http://"+httpAddr+"/readyz"); code != 200 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code != 503 || body != "not ready: the relay stops\n" {
+		t.Errorf("/readyz during the stop: got %d %q, want 503", code, body)
+	}
+	if code, _ := get(t, "http://"+httpAddr+"/livez"); code != 200 {
+		t.Errorf("/livez during the stop: got %d, want 200", code)
+	}
+
 	if err := c.Quit(); err != nil {
 		t.Error(err)
 	}
-
-	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("the relay stopped with %v", err)
 	}

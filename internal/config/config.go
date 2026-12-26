@@ -59,6 +59,7 @@ type Config struct {
 	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
 	Log             Log              `toml:"log"`
 	Audit           Audit            `toml:"audit"`
+	HTTP            HTTP             `toml:"http"`
 	TLS             TLS              `toml:"tls"`
 	Upstream        Upstream         `toml:"upstream"`
 	DNS             DNS              `toml:"dns"`
@@ -94,6 +95,12 @@ type Log struct {
 type Audit struct {
 	File   string `toml:"file"`
 	Format string `toml:"format"` // text or json
+}
+
+// HTTP configures the server for the health checks and the metrics. Without an
+// address, the relay does not start it.
+type HTTP struct {
+	Listen string `toml:"listen"`
 }
 
 // TLS configures STARTTLS for the clients. Without a certificate, the relay
@@ -494,6 +501,11 @@ func (c *Config) validate() error {
 	}
 	if c.Audit.File == "" {
 		return errors.New("audit.file must be a path, or - for the standard output")
+	}
+	if c.HTTP.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.HTTP.Listen); err != nil {
+			return fmt.Errorf("http.listen is %q, use the form host:port, for example 127.0.0.1:9090", c.HTTP.Listen)
+		}
 	}
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		return errors.New("tls.cert_file and tls.key_file go together, set both or none")
