@@ -29,13 +29,14 @@ func TestWrite(t *testing.T) {
 				Helo: "h", TLS: "TLS 1.3", Sender: "a@example.net", Recipients: []string{"b@example.com"}, RBL: []string{"bl.example"},
 				SPF: "pass", DKIM: []string{"pass example.net"}, DMARC: "pass", FromDomain: "example.net", MessageID: "<1@example.net>",
 				Bytes: 7, SHA256: "ab", Verdict: "spam", Reasons: []string{"rbl=bl.example"}, Upstream: "smtp.google.com:25",
-				UpstreamReply: "250 OK", DurationMS: 12,
+				UpstreamReply: "250 OK", DurationMS: 12, RspamdAction: "no action", RspamdSymbols: []string{"A(1.00)", "B(-1.00)"},
 			},
 			`{"time":"2026-12-25T10:00:00Z","level":"INFO","msg":"message accepted","stage":"message","action":"accepted",
 			  "session":"S1","id":"T1","client_ip":"192.0.2.7","client_name":"out.example.net","helo":"h","tls":"TLS 1.3",
 			  "sender":"a@example.net","recipients":["b@example.com"],"rbl":["bl.example"],"spf":"pass","dkim":["pass example.net"],
 			  "dmarc":"pass","from_domain":"example.net","message_id":"<1@example.net>","bytes":7,"sha256":"ab","verdict":"spam",
-			  "reasons":["rbl=bl.example"],"upstream":"smtp.google.com:25","upstream_reply":"250 OK","duration_ms":12}`,
+			  "reasons":["rbl=bl.example"],"upstream":"smtp.google.com:25","upstream_reply":"250 OK","duration_ms":12,
+			  "rspamd_action":"no action","rspamd_score":0,"rspamd_symbols":["A(1.00)","B(-1.00)"]}`,
 		},
 	}
 	for name, tt := range tests {

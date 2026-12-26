@@ -17,6 +17,7 @@ import (
 	"github.com/chrj/google-workspace-relay/internal/check"
 	"github.com/chrj/google-workspace-relay/internal/config"
 	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/google-workspace-relay/internal/rspamd"
 )
 
 const (
@@ -109,6 +110,9 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		e.Reasons = reasons
 		if refusal != nil {
 			return refusal
+		}
+		if err := r.scan(ctx, s, peer, spool, e); err != nil {
+			return err
 		}
 	}
 	e.Verdict = verdictClean
@@ -210,6 +214,62 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 		}
 	}
 	return reasons, nil
+}
+
+// scan asks rspamd about the message and writes the result to e. If rspamd
+// gives no result, the message passes. The error is not nil if the relay must
+// refuse the message.
+func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spool, e *audit.Event) error {
+	filter := r.Config.Filter.Rspamd.Action
+	if filter == config.Off {
+		return nil
+	}
+
+	res, err := r.Rspamd.Scan(ctx, rspamd.Message{
+		ID:         s.tx.id,
+		ClientIP:   s.ip,
+		ClientName: s.clientName,
+		Helo:       peer.HeloName,
+		Sender:     s.tx.sender,
+		Recipients: s.tx.rcpts,
+		Body:       msg.reader(),
+		Size:       msg.size,
+	})
+	if ctx.Err() != nil {
+		return fmt.Errorf("the scan of the message stopped: %w", ctx.Err())
+	}
+	if err != nil {
+		r.Logger.WarnContext(ctx, "the rspamd scan failed, the message passes without it",
+			"id", s.tx.id, "client_ip", s.ip, "error", err)
+		return nil
+	}
+	e.RspamdAction, e.RspamdScore, e.RspamdSymbols = res.Action, res.Score, res.Symbols
+
+	spam, err := judgeRspamd(filter, res.Action)
+	if spam {
+		e.Reasons = append(e.Reasons, "rspamd")
+	}
+	return err
+}
+
+// judgeRspamd reports whether the action of rspamd marks spam. The error is
+// not nil if the filter refuses the message.
+func judgeRspamd(filter config.Action, action string) (bool, error) {
+	switch action {
+	case rspamd.Reject:
+		if filter == config.Reject {
+			return true, smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "The spam filter refuses this message"}
+		}
+		return true, nil
+	case rspamd.AddHeader, rspamd.RewriteSubject, rspamd.Quarantine, rspamd.Discard:
+		return true, nil
+	case rspamd.SoftReject:
+		// This action asks for a later delivery, and it does not mark spam.
+		if filter == config.Reject {
+			return false, smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 1}, Message: "The spam filter does not take this message now, send it again in some minutes"}
+		}
+	}
+	return false, nil
 }
 
 // spool holds one message on disk, because the relay reads it more than once.

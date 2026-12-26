@@ -21,7 +21,7 @@ func TestParseDefaults(t *testing.T) {
 	if c.Listen != ":25" || c.Upstream.Addresses[0] != "smtp.google.com:25" || c.Limits.MaxMessageBytes != 52428800 {
 		t.Errorf("wrong defaults: %+v", c)
 	}
-	if c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Upstream.RequireTLS {
+	if c.Filter.Rspamd.Action != "off" || c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Upstream.RequireTLS {
 		t.Errorf("wrong filter defaults: %+v", c.Filter)
 	}
 	if c.Domains[0] != "example.com" {
@@ -96,6 +96,10 @@ func TestParseRefuses(t *testing.T) {
 		"bad upstream":         {minimal + "[upstream]\naddresses = ['smtp.google.com']", "host:port"},
 		"bad pattern":          {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = '('\naction = 'tag'", "missing closing"},
 		"no rule action":       {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'", "header_rules[0].action"},
+		"bad rspamd action":    {minimal + "[filter.rspamd]\naction = 'on'", "filter.rspamd.action"},
+		"rspamd without URL":   {minimal + "[filter.rspamd]\nurl = ''", "filter.rspamd.url"},
+		"rspamd without http":  {minimal + "[filter.rspamd]\nurl = '127.0.0.1:11333'", "filter.rspamd.url"},
+		"rspamd without time":  {minimal + "[filter.rspamd]\ntimeout = '0s'", "filter.rspamd.timeout"},
 		"JSON":                 {`{"hostname": "mx.example.com"}`, "line 1"},
 	}
 	for name, tt := range tests {

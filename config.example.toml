@@ -74,6 +74,11 @@ trusted_networks = []   # networks that skip each filter
 zones = [] # for example "zen.spamhaus.org"
 action = "tag"
 
+[filter.rspamd]
+action = "off"
+url = "http://127.0.0.1:11333" # the normal worker of rspamd
+timeout = "10s"
+
 # Repeat this table for each rule. The single quotes keep a backslash as it is.
 [[filter.header_rules]]
 header = "Subject"

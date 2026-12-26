@@ -10,7 +10,7 @@ flowchart LR
     relay --> audit["Audit log"]
 ```
 
-- Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit.
+- Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit, and a content scan with [rspamd](https://rspamd.com).
 - Each filter can reject a message, tag it as spam, or be off.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - One static binary and one TOML file. There is no database and no queue.
@@ -162,6 +162,9 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 | `filter.blocked_recipients` | `[]` | Addresses and domains to reject as recipients. |
 | `filter.blocked_networks` | `[]` | Networks to reject, such as `192.0.2.0/24`. |
 | `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limit. They can still send only to `domains`. |
+| `filter.rspamd.action` | `off` | See [rspamd](#rspamd). |
+| `filter.rspamd.url` | `http://127.0.0.1:11333` | Address of the normal worker of rspamd. |
+| `filter.rspamd.timeout` | `10s` | Time for each scan. Keep it longer than the `task_timeout` of rspamd, which is 8 seconds by default. |
 | `filter.header_rules` | `[]` | Rules with `header`, `pattern` and `action`. `pattern` is a [Go regular expression](https://pkg.go.dev/regexp/syntax) for the decoded value. |
 
 Each header rule is a table of its own. In single quotes, a backslash of a pattern stays as it is:
@@ -177,6 +180,30 @@ Large public DNS resolvers do not work with many blocklists. Spamhaus, for examp
 
 If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM lookup that can change a DMARC rejection gives the sender a temporary error. An SPF lookup does the same if `filter.spf` is `reject`.
 
+### rspamd
+
+[rspamd](https://rspamd.com) is a spam filter that runs as a service of its own. If `filter.rspamd.action` is not `off`, the relay sends it each message that no other filter refused. Messages from `filter.trusted_networks` skip the scan.
+
+| Action of rspamd | With `tag` | With `reject` |
+|---|---|---|
+| `reject` | Tag | Reject |
+| `add header`, `rewrite subject`, `quarantine`, `discard` | Tag | Tag |
+| `soft reject` | Relay | Temporary error |
+| `no action`, `greylist` and each other action | Relay | Relay |
+
+If rspamd does not answer, the message passes without the scan, and the relay writes a warning to the log. `google-workspace-relay -check` also makes sure that rspamd answers.
+
+rspamd refuses a request with large headers. The relay therefore gives it only the first 100 recipients of a message.
+
+1. Install rspamd on the host of the relay. Its [quick start](https://docs.rspamd.com/tutorials/quickstart) gives the steps.
+2. Run a DNS resolver on the host, because rspamd uses blocklists too.
+3. Set `filter.rspamd.action` to `tag`, and restart the relay.
+4. Read `rspamd_action`, `rspamd_score` and `rspamd_symbols` in the audit log for some weeks. Then decide if you want `reject`.
+
+CAUTION: Use a plain `http` URL only for the same host or for a private network. The relay sends the whole message to that address.
+
+The relay does not know which messages your users mark as spam in Gmail. The Bayes filter of rspamd therefore learns nothing from them.
+
 ## Audit log
 
 Each line is one record of `log/slog`, by default as a JSON object. `msg` holds the stage and the action, for example `message accepted`. `stage` is `connection`, `recipient` or `message`. `action` is one of these values:
@@ -189,7 +216,7 @@ Each line is one record of `log/slog`, by default as a JSON object. `msg` holds 
 | `failed` | The message did not arrive whole, or the relay had an internal error. |
 | `aborted` | The sender stopped before the message. |
 
-An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. It also holds the reply of Google. `id` is the same value as in the `Received` field.
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. It also holds the reply of Google. `id` is the same value as in the `Received` field.
 
 This command shows what the relay rejected:
 

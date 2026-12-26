@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/textproto"
 	"regexp"
@@ -24,6 +27,7 @@ import (
 	"github.com/chrj/google-workspace-relay/internal/check"
 	"github.com/chrj/google-workspace-relay/internal/config"
 	"github.com/chrj/google-workspace-relay/internal/dnstest"
+	"github.com/chrj/google-workspace-relay/internal/rspamd"
 	"github.com/chrj/google-workspace-relay/internal/upstream"
 )
 
@@ -40,6 +44,8 @@ type auditLine struct {
 	Bytes         int64        `json:"bytes"`
 	SHA256        string       `json:"sha256"`
 	Verdict       string       `json:"verdict"`
+	RspamdAction  string       `json:"rspamd_action"`
+	RspamdScore   float64      `json:"rspamd_score"`
 	Error         string       `json:"error"`
 	UpstreamReply string       `json:"upstream_reply"`
 }
@@ -101,6 +107,7 @@ func newWorld(t *testing.T, o options) *world {
 	r := &Relay{
 		Config:   cfg,
 		Checker:  check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
+		Rspamd:   rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()},
 		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.google.ClientTLSConfig()},
 		Audit:    audit.New(slog.NewJSONHandler(w.audit, nil)),
 		Logger:   slog.New(slog.DiscardHandler),
@@ -277,6 +284,92 @@ func TestFilters(t *testing.T) {
 			}
 			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-Workspace-Relay-Verdict: "+tt.verdict+"\r\n") {
 				t.Errorf("want one message with the verdict %q, got %d:\n%+v", tt.verdict, len(msgs), msgs)
+			}
+		})
+	}
+}
+
+func TestRspamd(t *testing.T) {
+	forged := strings.Replace(good, "a@example.net", "ceo@example.com", 1)
+	trusted := func(c *config.Config) {
+		c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.7/32")}
+	}
+	tests := map[string]struct {
+		filter  config.Action
+		config  func(*config.Config)
+		msg     string
+		status  int
+		action  string
+		scans   int
+		code    int
+		verdict string
+	}{
+		"off":                       {filter: "off", action: "reject", scans: 0, code: 250, verdict: "clean"},
+		"clean":                     {filter: "reject", action: "no action", scans: 1, code: 250, verdict: "clean"},
+		"greylist":                  {filter: "reject", action: "greylist", scans: 1, code: 250, verdict: "clean"},
+		"add header":                {filter: "reject", action: "add header", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"rewrite subject":           {filter: "reject", action: "rewrite subject", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"quarantine":                {filter: "reject", action: "quarantine", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"discard":                   {filter: "reject", action: "discard", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"reject":                    {filter: "reject", action: "reject", scans: 1, code: 550},
+		"reject, tag only":          {filter: "tag", action: "reject", scans: 1, code: 250, verdict: "spam (rspamd)"},
+		"soft reject":               {filter: "reject", action: "soft reject", scans: 1, code: 451},
+		"soft reject, tag only":     {filter: "tag", action: "soft reject", scans: 1, code: 250, verdict: "clean"},
+		"fault":                     {filter: "reject", action: "reject", status: 500, scans: 1, code: 250, verdict: "clean"},
+		"trusted client":            {filter: "reject", config: trusted, action: "reject", scans: 0, code: 250, verdict: "clean"},
+		"refused by another filter": {filter: "reject", msg: forged, action: "no action", scans: 0, code: 550},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			scans := make(chan string, 10)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				scans <- r.Header.Get("Ip") + " " + r.Header.Get("Hostname") + " " + r.Header.Get("From") + " " + r.Header.Get("Rcpt") + "\n" + string(body)
+				if tt.status != 0 {
+					w.WriteHeader(tt.status)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"action": tt.action, "score": 4.5})
+			}))
+			defer srv.Close()
+
+			w := newWorld(t, options{config: func(c *config.Config) {
+				c.Filter.Rspamd.Action, c.Filter.Rspamd.URL = tt.filter, srv.URL
+				if tt.config != nil {
+					tt.config(c)
+				}
+			}})
+			msg := good
+			if tt.msg != "" {
+				msg = tt.msg
+			}
+			if got := w.send("a@example.net", "user@example.com", msg); got != tt.code {
+				t.Errorf("got %d, want %d", got, tt.code)
+			}
+
+			if len(scans) != tt.scans {
+				t.Fatalf("rspamd got %d messages, want %d", len(scans), tt.scans)
+			}
+			if tt.scans == 1 {
+				want := "192.0.2.7 out.example.net <a@example.net> <user@example.com>\n" + good
+				if got := <-scans; got != want {
+					t.Errorf("rspamd got\n%s\nwant\n%s", got, want)
+				}
+			}
+
+			msgs := w.mail.Messages()
+			if tt.verdict == "" && len(msgs) != 0 {
+				t.Errorf("Google got a message that the relay refused:\n%s", msgs[0].Data)
+			}
+			if tt.verdict != "" && (len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "Verdict: "+tt.verdict+"\r\n")) {
+				t.Errorf("want one message with the verdict %q, got %+v", tt.verdict, msgs)
+			}
+
+			wantAction, wantScore := "", 0.0
+			if tt.scans == 1 && tt.status == 0 {
+				wantAction, wantScore = tt.action, 4.5
+			}
+			if e := w.events(); len(e) != 1 || e[0].RspamdAction != wantAction || e[0].RspamdScore != wantScore {
+				t.Errorf("want one audit event with the rspamd action %q, got %+v", wantAction, e)
 			}
 		})
 	}

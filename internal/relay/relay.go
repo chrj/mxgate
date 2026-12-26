@@ -27,6 +27,7 @@ import (
 	"github.com/chrj/google-workspace-relay/internal/check"
 	"github.com/chrj/google-workspace-relay/internal/config"
 	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/google-workspace-relay/internal/rspamd"
 	"github.com/chrj/google-workspace-relay/internal/upstream"
 )
 
@@ -34,6 +35,7 @@ import (
 type Relay struct {
 	Config   *config.Config
 	Checker  check.Checker
+	Rspamd   rspamd.Client
 	Upstream upstream.Dialer
 	Audit    *audit.Log
 	Logger   *slog.Logger
