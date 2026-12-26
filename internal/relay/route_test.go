@@ -170,6 +170,40 @@ func TestCopies(t *testing.T) {
 	}
 }
 
+// The first server already has the recipient that the second one refuses. The
+// next try must not give it to the first server again.
+func TestCopyAfterARefusedRecipient(t *testing.T) {
+	o1 := newOther(t)
+	o2 := newOther(t, smtptest.Fault{At: smtptest.AtRcpt, Times: 1, Reply: smtpd.Error{Code: 450, Message: "Try later"}})
+	w := newWorld(t, routes(map[string]config.Route{"alice@example.com": {Copy: []config.Route{
+		{SMTP: []string{"one.example:25"}}, {SMTP: []string{"two.example:25"}},
+	}}}))
+	w.connectAll(map[string]*other{"one.example": o1, "two.example": o2})
+	c := w.relay.Dial()
+	defer func() { _ = c.Close() }()
+
+	for _, step := range []struct {
+		code int
+		cmd  string
+	}{
+		{250, "EHLO client.example.net"},
+		{250, "MAIL FROM:<a@example.net>"},
+		{450, "RCPT TO:<alice@example.com>"},
+		{250, "RCPT TO:<alice@example.com>"},
+		{354, "DATA"},
+		{250, good + "."},
+	} {
+		if err := smtptest.Cmd(c.Text, step.code, "%s", step.cmd); err != nil {
+			t.Fatalf("%.40q: %v", step.cmd, err)
+		}
+	}
+	for name, o := range map[string]*other{"one": o1, "two": o2} {
+		if msgs := o.mail.Messages(); len(msgs) != 1 || strings.Join(msgs[0].Recipients, " ") != "alice@example.com" {
+			t.Errorf("%s got %+v, want one message with one recipient", name, msgs)
+		}
+	}
+}
+
 func TestForwardGivesTheAnswerOfTheServer(t *testing.T) {
 	o := newOther(t, smtptest.Fault{At: smtptest.AtRcpt, Reply: smtpd.Error{Code: 550, Message: "No such user"}})
 	w := newWorld(t, routes(map[string]config.Route{"alice@example.com": {Forward: "alice@example.org"}}))

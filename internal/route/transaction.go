@@ -18,6 +18,7 @@ import (
 // an error, the caller must call Close.
 type Transaction struct {
 	targets []target
+	partial bool
 }
 
 // Receipt is what the targets say about a message that the relay delivered.
@@ -53,13 +54,23 @@ func (t *Transaction) Name() string {
 // Rcpt gives the recipient of d to each target. The key of d must be the one
 // that the transaction started with.
 func (t *Transaction) Rcpt(d Destination) error {
+	taken := false
 	for i, target := range t.targets {
 		if err := target.rcpt(d.parts[i].recipient); err != nil {
+			t.partial = taken
 			return err
+		}
+		if _, ok := target.(server); ok {
+			taken = true
 		}
 	}
 	return nil
 }
+
+// Partial reports whether a server holds a recipient that another one refused.
+// SMTP cannot take the recipient back, so the transaction is not good for
+// another one.
+func (t *Transaction) Partial() bool { return t.partial }
 
 // Send delivers the message to each target. msg returns a new reader of the
 // message for each call.
