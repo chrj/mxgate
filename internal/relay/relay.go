@@ -252,7 +252,7 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 			return err
 		}
 	}
-	if _, ok := r.Config.Route(rcpt); !ok && !hasMailbox(r.Config.Mailboxes, rcpt) {
+	if !r.Config.RouteNames(rcpt) && !hasMailbox(r.Config.Mailboxes, rcpt) {
 		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
 	}
 	return nil

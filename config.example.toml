@@ -68,12 +68,15 @@ verdict = true
 # "example.com" = ["alice", "sales"]
 
 # The mailboxes that do not go to the upstream. Each route has exactly one of
-# maildir, command, forward and smtp.
+# maildir, command, forward and smtp. An address can be a pattern: a
+# star stands for any characters, and [0-9] for one digit.
 [routes]
 # "alice@example.com" = { maildir = "/var/mail/alice" }
 # "tickets@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 # "sales@example.com" = { smtp = ["mail.example.net:25"] }
+# "ticket-[0-9]*@example.com" = { command = ["/usr/local/bin/new-ticket"] }
+# "*@example.net" = { maildir = "/var/mail/example.net" }
 
 # The action of a filter is "off", "tag" or "reject".
 [filter]

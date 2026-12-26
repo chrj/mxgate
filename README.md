@@ -176,6 +176,7 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 "tickets@example.com" = { command = ["/usr/local/bin/new-ticket", "--queue", "support"] }
 "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 "sales@example.com" = { smtp = ["mail.example.net:25"] }
+"*@example.net" = { maildir = "/var/mail/example.net" }
 ```
 
 | Key | Destination |
@@ -188,9 +189,31 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 | `require_tls` | Only for `forward` and `smtp`: replaces `upstream.require_tls`. |
 
 - The filters come first, also for a mailbox with a route.
-- A route for `alice` also takes mail for `alice+news`, if that address has no route of its own.
-- The relay takes mail for a mailbox with a route, also if the list in [`mailboxes`](#mailboxes) does not hold it.
+- A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
 - The upstream does not see this mail, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
+
+#### Patterns
+
+An address can be a pattern with the syntax of file names in a shell. It always matches the whole address, and the case has no effect. The relay uses [`path.Match`](https://pkg.go.dev/path#Match) of Go:
+
+- `*` stands for any number of characters, also for none. It also matches a `/`, which it does not in `path.Match`.
+- `?` stands for one character.
+- `[0-9]` stands for one of the characters in the brackets, and `[^0-9]` for one that is not there. There is no count, so write the brackets again for each character.
+
+| Address | Matches |
+|---|---|
+| `*@example.net` | Each mailbox of `example.net` |
+| `ticket-*@example.com` | `ticket-1@example.com`, `ticket-new@example.com` |
+| `bounce-[0-9][0-9][0-9]@example.com` | `bounce-123@example.com`, but not `bounce-1234@example.com` |
+| `*@*.example.com` | Each mailbox of each subdomain in `domains`, but not of `example.com` itself |
+| `abuse@*` | `abuse` at each domain in `domains` |
+
+- If more than one route matches, the one with the most characters before the `@` wins. `*`, `?` and brackets do not count. `alice@example.com` and `abuse@*` thus win over `*@example.com`.
+- If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the last one in ASCII order.
+- A pattern never adds a domain. The relay takes mail only for `domains`.
+- If a domain has a list in [`mailboxes`](#mailboxes), a route also makes the mailboxes that it names exist, such as `alice` or `ticket-*`. `*@example.com` names no mailbox, so the relay still refuses each mailbox that is not in the list.
+
+#### Recipients with different destinations
 
 The sender gets one answer to a message, so all recipients of a transaction must have the same destination. If a message has recipients with different destinations, the relay takes the ones that match the first recipient. The others get `452`, and the sender sends the message to them in a new transaction. Some senders wait some minutes before they do this.
 
