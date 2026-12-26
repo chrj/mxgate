@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/textproto"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -226,6 +227,8 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 	switch {
 	case !containsFold(r.Config.Domains, domain):
 		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
+	case !hasMailbox(r.Config.Mailboxes, rcpt):
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
 	case s.trusted:
 		return nil
 	case contains(f.BlockedNetworks, s.ip):
@@ -372,6 +375,22 @@ func containsFold(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// hasMailbox reports whether rcpt can exist. A domain without a list can hold
+// each mailbox. A listed mailbox also takes mail with a tag, such as
+// alice+news. RFC 5321 section 4.5.1 asks each domain to take mail for the
+// postmaster.
+func hasMailbox(mailboxes map[string][]string, rcpt string) bool {
+	rcpt = strings.ToLower(rcpt)
+	domain := message.Domain(rcpt)
+	names, ok := mailboxes[domain]
+	if !ok {
+		return true
+	}
+	local := strings.TrimSuffix(rcpt, "@"+domain)
+	base, _, _ := strings.Cut(local, "+")
+	return base == "postmaster" || slices.Contains(names, local) || slices.Contains(names, base)
 }
 
 // matchesAddress reports whether the list holds addr, its domain or a parent

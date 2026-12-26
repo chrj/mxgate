@@ -59,6 +59,11 @@ authentication_results = true
 received_spf = true
 verdict = true
 
+# The mailboxes of a domain. The relay refuses each other mailbox. Without an
+# entry for the domain, Google decides.
+[mailboxes]
+# "example.com" = ["alice", "sales"]
+
 # The action of a filter is "off", "tag" or "reject".
 [filter]
 spf = "tag"

@@ -40,21 +40,24 @@ var prefixPattern = regexp.MustCompile(`^X-([A-Za-z0-9]+-)+$`)
 
 // Config is the configuration of the relay. The README describes each key.
 type Config struct {
-	Listen          string    `toml:"listen"`
-	Hostname        string    `toml:"hostname"`
-	Greeting        string    `toml:"greeting"`
-	Domains         []string  `toml:"domains"`
-	SpoolDir        string    `toml:"spool_dir"`
-	ShutdownTimeout Duration  `toml:"shutdown_timeout"`
-	Log             Log       `toml:"log"`
-	Audit           Audit     `toml:"audit"`
-	TLS             TLS       `toml:"tls"`
-	Upstream        Upstream  `toml:"upstream"`
-	DNS             DNS       `toml:"dns"`
-	Limits          Limits    `toml:"limits"`
-	RateLimit       RateLimit `toml:"rate_limit"`
-	Headers         Headers   `toml:"headers"`
-	Filter          Filter    `toml:"filter"`
+	Listen   string   `toml:"listen"`
+	Hostname string   `toml:"hostname"`
+	Greeting string   `toml:"greeting"`
+	Domains  []string `toml:"domains"`
+	// Mailboxes holds the local parts of the addresses that exist, by domain.
+	// Google decides for a domain without an entry.
+	Mailboxes       map[string][]string `toml:"mailboxes"`
+	SpoolDir        string              `toml:"spool_dir"`
+	ShutdownTimeout Duration            `toml:"shutdown_timeout"`
+	Log             Log                 `toml:"log"`
+	Audit           Audit               `toml:"audit"`
+	TLS             TLS                 `toml:"tls"`
+	Upstream        Upstream            `toml:"upstream"`
+	DNS             DNS                 `toml:"dns"`
+	Limits          Limits              `toml:"limits"`
+	RateLimit       RateLimit           `toml:"rate_limit"`
+	Headers         Headers             `toml:"headers"`
+	Filter          Filter              `toml:"filter"`
 }
 
 // Duration is a time.Duration that the file holds as a string, such as "30s".
@@ -278,10 +281,30 @@ func Parse(r io.Reader) (*Config, error) {
 			list[i] = strings.ToLower(list[i])
 		}
 	}
+	if c.Mailboxes, err = lowerMailboxes(c.Mailboxes); err != nil {
+		return nil, err
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
+	out := make(map[string][]string, len(in))
+	for domain, names := range in {
+		domain = strings.ToLower(domain)
+		if _, ok := out[domain]; ok {
+			return nil, fmt.Errorf("mailboxes: %q is there two times, join the two lists", domain)
+		}
+		for _, name := range names {
+			out[domain] = append(out[domain], strings.ToLower(name))
+		}
+		if len(names) == 0 {
+			return nil, fmt.Errorf("mailboxes: %q has no mailbox, add one, or remove the domain from the table to let Google decide", domain)
+		}
+	}
+	return out, nil
 }
 
 func (c *Config) validate() error {
@@ -294,6 +317,16 @@ func (c *Config) validate() error {
 	for _, d := range c.Domains {
 		if d == "" || strings.ContainsAny(d, "@ ") {
 			return fmt.Errorf("domains: %q is not a domain, write it as example.com", d)
+		}
+	}
+	for domain, names := range c.Mailboxes {
+		if !slices.Contains(c.Domains, domain) {
+			return fmt.Errorf("mailboxes: %q is not in domains, add it there or correct its name", domain)
+		}
+		for _, name := range names {
+			if name == "" || strings.ContainsAny(name, "@ ") {
+				return fmt.Errorf("mailboxes: %q is not the name of a mailbox, write only the part before the at sign", name)
+			}
 		}
 	}
 	for key, format := range map[string]string{"log.format": c.Log.Format, "audit.format": c.Audit.Format} {

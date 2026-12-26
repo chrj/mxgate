@@ -116,6 +116,7 @@ max_hops = 50
 | `hostname` | | Name of the MX host. The greeting, EHLO and the added fields use it. |
 | `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
 | `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
+| `mailboxes` | | The mailboxes of a domain. See [Mailboxes](#mailboxes). |
 | `spool_dir` | system default | Directory for the message that is in transfer. |
 | `shutdown_timeout` | `30s` | Time that open sessions get at a stop. |
 | `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
@@ -146,6 +147,22 @@ max_hops = 50
 | `headers.prefix` | `X-Workspace-Relay-` | Start of the names of the fields of the relay. |
 | `headers.authentication_results`, `headers.received_spf`, `headers.verdict` | `true` | Add the field. The relay always adds `Received`. |
 | `filter.*` | | See [Filters](#filters). |
+
+### Mailboxes
+
+The relay asks Google about each recipient, and the sender gets the answer. The relay can also refuse unknown mailboxes itself, without a connection to Google. Give it the mailboxes of a domain:
+
+```toml
+[mailboxes]
+"example.com" = ["alice", "sales"]
+```
+
+- Put the domain in quotes, and write only the part before the `@`.
+- List each user, alias and group that takes mail. The relay refuses each other one with `550 5.1.1`, also from `filter.trusted_networks`.
+- `alice` also takes mail for `alice+news`. `postmaster` always takes mail.
+- For a domain without an entry, Google decides.
+
+Google still gives its answer to each mailbox that the relay takes.
 
 ### Filters
 
