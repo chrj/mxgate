@@ -14,7 +14,7 @@ import (
 // Maildir is the path of a Maildir. A mail program such as Dovecot reads it.
 type Maildir string
 
-// Check returns an error if the Maildir is not there and Deliver cannot make
+// Check returns an error if the Maildir is not there and Store cannot make
 // it. It writes nothing.
 func (m Maildir) Check() error {
 	dir := string(m)
@@ -32,30 +32,43 @@ func (m Maildir) Check() error {
 	return nil
 }
 
-// Deliver writes msg to the Maildir and returns the name of the file. The file
-// is on the disk when Deliver returns. A mail program never sees a part of a
-// message, because the file gets its name in new/ after the last write.
-func (m Maildir) Deliver(sender, hostname string, msg io.Reader) (string, error) {
-	if err := m.create(); err != nil {
-		return "", err
-	}
-
-	name := fmt.Sprintf("%d.%s.%s", time.Now().Unix(), rand.Text(), hostname)
-	tmp := filepath.Join(string(m), "tmp", name)
-	if err := write(tmp, withReturnPath(sender, msg)); err != nil {
-		_ = os.Remove(tmp)
-		return "", temporary("write the message to %s: %w", tmp, err)
-	}
-	newDir := filepath.Join(string(m), "new")
-	if err := os.Rename(tmp, filepath.Join(newDir, name)); err != nil {
-		_ = os.Remove(tmp)
-		return "", temporary("move the message to %s: %w", newDir, err)
-	}
-	if err := syncDir(newDir); err != nil {
-		return "", temporary("write the directory %s to the disk: %w", newDir, err)
-	}
-	return name, nil
+// Stored is a message on the disk that no mail program sees yet.
+type Stored struct {
+	dir  Maildir
+	name string
 }
+
+// Store writes msg to the disk, in the directory tmp of the Maildir. The caller
+// must then call Show or Discard.
+func (m Maildir) Store(sender, hostname string, msg io.Reader) (*Stored, error) {
+	if err := m.create(); err != nil {
+		return nil, err
+	}
+	s := &Stored{dir: m, name: fmt.Sprintf("%d.%s.%s", time.Now().Unix(), rand.Text(), hostname)}
+	if err := write(s.path("tmp"), withReturnPath(sender, msg)); err != nil {
+		s.Discard()
+		return nil, temporary("write the message to %s: %w", s.path("tmp"), err)
+	}
+	return s, nil
+}
+
+// Show moves the message to the directory new, where a mail program finds it,
+// and returns the name of the file.
+func (s *Stored) Show() (string, error) {
+	if err := os.Rename(s.path("tmp"), s.path("new")); err != nil {
+		s.Discard()
+		return "", temporary("move the message to %s: %w", s.path("new"), err)
+	}
+	if err := syncDir(filepath.Join(string(s.dir), "new")); err != nil {
+		return "", temporary("write the directory of %s to the disk: %w", s.path("new"), err)
+	}
+	return s.name, nil
+}
+
+// Discard deletes the message. After Show, it does nothing.
+func (s *Stored) Discard() { _ = os.Remove(s.path("tmp")) }
+
+func (s *Stored) path(dir string) string { return filepath.Join(string(s.dir), dir, s.name) }
 
 // create makes the directories that are not there. It does not make the parent
 // of the Maildir, because a missing parent means a wrong path or a file system

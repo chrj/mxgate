@@ -126,9 +126,13 @@ type Upstream struct {
 	DataTimeout    Duration `toml:"data_timeout"`
 }
 
-// Route is the destination of a mailbox. Exactly one of Maildir, Command,
-// Forward and SMTP is set.
+// Route is the destination of a mailbox. Exactly one of Copy, Upstream,
+// Maildir, Command, Forward and SMTP is set.
 type Route struct {
+	// Copy holds the routes that each get the message.
+	Copy []Route `toml:"copy"`
+	// Upstream sends the message to the upstream.
+	Upstream bool `toml:"upstream"`
 	// Maildir is the path of a Maildir on this host.
 	Maildir string `toml:"maildir"`
 	// Command is a program with its arguments. It reads the message from its
@@ -145,6 +149,15 @@ type Route struct {
 	// RequireTLS is for Forward and SMTP. Without it, the value of the
 	// upstream applies.
 	RequireTLS *bool `toml:"require_tls"`
+}
+
+// Targets returns the routes that each get the message: the ones of Copy, or r
+// itself.
+func (r Route) Targets() []Route {
+	if len(r.Copy) > 0 {
+		return r.Copy
+	}
+	return []Route{r}
 }
 
 // Route returns the route of the mailbox rcpt.
@@ -403,19 +416,31 @@ func normalRoutes(in map[string]Route) (map[string]Route, error) {
 		if _, ok := out[addr]; ok {
 			return nil, fmt.Errorf("routes: %q is there two times, remove one of them", addr)
 		}
-		if route.Maildir != "" {
-			route.Maildir = filepath.Clean(route.Maildir)
-		}
-		var err error
-		if route.Forward, err = asciiDomain(route.Forward); err != nil {
-			return nil, fmt.Errorf("routes: %q: forward: %w", addr, err)
-		}
-		if route.Sender, err = asciiDomain(route.Sender); err != nil {
-			return nil, fmt.Errorf("routes: %q: sender: %w", addr, err)
+		if err := route.normalize(); err != nil {
+			return nil, fmt.Errorf("routes: %q: %w", addr, err)
 		}
 		out[addr] = route
 	}
 	return out, nil
+}
+
+func (r *Route) normalize() error {
+	if r.Maildir != "" {
+		r.Maildir = filepath.Clean(r.Maildir)
+	}
+	var err error
+	if r.Forward, err = asciiDomain(r.Forward); err != nil {
+		return fmt.Errorf("forward: %w", err)
+	}
+	if r.Sender, err = asciiDomain(r.Sender); err != nil {
+		return fmt.Errorf("sender: %w", err)
+	}
+	for i := range r.Copy {
+		if err := r.Copy[i].normalize(); err != nil {
+			return fmt.Errorf("copy[%d]: %w", i, err)
+		}
+	}
+	return nil
 }
 
 func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
@@ -541,14 +566,29 @@ func (c *Config) validateRoute(addr string, r Route) error {
 		return errors.New("write a whole address, such as alice@example.com or *@example.com, with a domain that is in domains")
 	}
 
+	if err := c.validateTarget(r); err != nil {
+		return err
+	}
+	for i, target := range r.Copy {
+		if len(target.Copy) > 0 {
+			return fmt.Errorf("copy[%d]: put the routes of the inner copy in the outer one", i)
+		}
+		if err := c.validateTarget(target); err != nil {
+			return fmt.Errorf("copy[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateTarget(r Route) error {
 	set := 0
-	for _, isSet := range []bool{r.Maildir != "", len(r.Command) > 0, r.Forward != "", len(r.SMTP) > 0} {
+	for _, isSet := range []bool{len(r.Copy) > 0, r.Upstream, r.Maildir != "", len(r.Command) > 0, r.Forward != "", len(r.SMTP) > 0} {
 		if isSet {
 			set++
 		}
 	}
 	if set != 1 {
-		return errors.New("set exactly one of maildir, command, forward and smtp")
+		return errors.New("set exactly one of copy, upstream, maildir, command, forward and smtp")
 	}
 
 	if r.Maildir != "" && !filepath.IsAbs(r.Maildir) {

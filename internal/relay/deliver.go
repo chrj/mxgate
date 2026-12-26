@@ -66,7 +66,7 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	e.Bytes = spool.size
 	e.SHA256 = spool.sum
 
-	header, body, err := message.ReadHeader(spool.reader(), r.Config.Limits.MaxHeaderBytes)
+	header, _, err := message.ReadHeader(spool.reader(), r.Config.Limits.MaxHeaderBytes)
 	if errors.Is(err, message.ErrHeaderTooLarge) {
 		return smtpd.Error{Code: 552, Enhanced: smtpd.EnhancedCode{5, 3, 4}, Message: fmt.Sprintf("The message header has more than %d bytes", r.Config.Limits.MaxHeaderBytes)}
 	}
@@ -139,12 +139,19 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		Reasons:    e.Reasons,
 	}
 	e.Upstream = s.tx.up.Name()
-	reply, err := s.tx.up.Send(ctx, io.MultiReader(bytes.NewReader(trace.Prepend(header)), body))
+	newHeader := trace.Prepend(header)
+	receipt, err := s.tx.up.Send(ctx, func() io.Reader {
+		return io.MultiReader(bytes.NewReader(newHeader), spool.readerFrom(header.Len()))
+	})
 	if err != nil {
 		r.Logger.WarnContext(ctx, "the destination did not take the message", "id", s.tx.id, "destination", s.tx.up.Name(), "error", err)
 		return clientError(err)
 	}
-	e.UpstreamReply = reply
+	if receipt.Refused != nil {
+		r.Logger.WarnContext(ctx, "a destination refused its copy of the message, and another one took it",
+			"id", s.tx.id, "error", receipt.Refused)
+	}
+	e.UpstreamReply = receipt.Reply
 	s.tx.up.Quit()
 	return nil
 }
@@ -307,6 +314,9 @@ func (s *spool) fill(r io.Reader) error {
 }
 
 // reader returns a new reader from the start of the message.
-func (s *spool) reader() io.Reader { return io.NewSectionReader(s.file, 0, s.size) }
+func (s *spool) reader() io.Reader { return s.readerFrom(0) }
+
+// readerFrom returns a new reader that leaves out the first n bytes.
+func (s *spool) readerFrom(n int64) io.Reader { return io.NewSectionReader(s.file, n, s.size-n) }
 
 func (s *spool) close() { _ = s.file.Close() }
