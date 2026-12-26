@@ -1,13 +1,13 @@
-// Package config reads the JSON configuration file of the relay.
+// Package config reads the TOML configuration file of the relay.
 package config
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Action is what the relay does with a message that a filter matches.
@@ -37,24 +39,24 @@ var prefixPattern = regexp.MustCompile(`^X-([A-Za-z0-9]+-)+$`)
 
 // Config is the configuration of the relay. The README describes each key.
 type Config struct {
-	Listen          string    `json:"listen"`
-	Hostname        string    `json:"hostname"`
-	Greeting        string    `json:"greeting"`
-	Domains         []string  `json:"domains"`
-	SpoolDir        string    `json:"spool_dir"`
-	ShutdownTimeout Duration  `json:"shutdown_timeout"`
-	Log             Log       `json:"log"`
-	Audit           Audit     `json:"audit"`
-	TLS             TLS       `json:"tls"`
-	Upstream        Upstream  `json:"upstream"`
-	DNS             DNS       `json:"dns"`
-	Limits          Limits    `json:"limits"`
-	RateLimit       RateLimit `json:"rate_limit"`
-	Headers         Headers   `json:"headers"`
-	Filter          Filter    `json:"filter"`
+	Listen          string    `toml:"listen"`
+	Hostname        string    `toml:"hostname"`
+	Greeting        string    `toml:"greeting"`
+	Domains         []string  `toml:"domains"`
+	SpoolDir        string    `toml:"spool_dir"`
+	ShutdownTimeout Duration  `toml:"shutdown_timeout"`
+	Log             Log       `toml:"log"`
+	Audit           Audit     `toml:"audit"`
+	TLS             TLS       `toml:"tls"`
+	Upstream        Upstream  `toml:"upstream"`
+	DNS             DNS       `toml:"dns"`
+	Limits          Limits    `toml:"limits"`
+	RateLimit       RateLimit `toml:"rate_limit"`
+	Headers         Headers   `toml:"headers"`
+	Filter          Filter    `toml:"filter"`
 }
 
-// Duration is a time.Duration that JSON holds as a string, such as "30s".
+// Duration is a time.Duration that the file holds as a string, such as "30s".
 type Duration time.Duration
 
 // UnmarshalText reads the form of time.ParseDuration.
@@ -72,24 +74,24 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Log configures the operational log on the standard error.
 type Log struct {
-	Level  slog.Level `json:"level"`
-	Format string     `json:"format"` // text or json
+	Level  slog.Level `toml:"level"`
+	Format string     `toml:"format"` // text or json
 }
 
 // Audit configures the audit log. The file "-" is the standard output.
 type Audit struct {
-	File   string `json:"file"`
-	Format string `json:"format"` // text or json
+	File   string `toml:"file"`
+	Format string `toml:"format"` // text or json
 }
 
 // TLS configures STARTTLS for the clients. Without a certificate, the relay
 // does not offer STARTTLS.
 type TLS struct {
-	CertFile   string `json:"cert_file"`
-	KeyFile    string `json:"key_file"`
-	MinVersion string `json:"min_version"` // 1.2 or 1.3
+	CertFile   string `toml:"cert_file"`
+	KeyFile    string `toml:"key_file"`
+	MinVersion string `toml:"min_version"` // 1.2 or 1.3
 	// Require refuses mail from a client that does not use STARTTLS.
-	Require bool `json:"require"`
+	Require bool `toml:"require"`
 }
 
 // Version returns MinVersion as a constant of crypto/tls.
@@ -103,87 +105,87 @@ func (t TLS) Version() uint16 {
 // Upstream configures the connection to Google.
 type Upstream struct {
 	// Addresses have the form "host:port". The relay tries them in order.
-	Addresses []string `json:"addresses"`
+	Addresses []string `toml:"addresses"`
 	// RequireTLS refuses an upstream that does not offer STARTTLS. The relay
 	// always checks the certificate of an upstream that offers it.
-	RequireTLS     bool     `json:"require_tls"`
-	ConnectTimeout Duration `json:"connect_timeout"`
-	CommandTimeout Duration `json:"command_timeout"`
-	DataTimeout    Duration `json:"data_timeout"`
+	RequireTLS     bool     `toml:"require_tls"`
+	ConnectTimeout Duration `toml:"connect_timeout"`
+	CommandTimeout Duration `toml:"command_timeout"`
+	DataTimeout    Duration `toml:"data_timeout"`
 }
 
 // DNS configures the lookups of the filters.
 type DNS struct {
 	// Server is the "host:port" of a resolver. Empty means the resolver of
 	// the system.
-	Server string `json:"server"`
+	Server string `toml:"server"`
 	// Timeout bounds each check, such as SPF, with all of its lookups.
-	Timeout Duration `json:"timeout"`
+	Timeout Duration `toml:"timeout"`
 }
 
 // Limits bounds what one client can use.
 type Limits struct {
-	MaxConnections        int      `json:"max_connections"`
-	MaxRecipients         int      `json:"max_recipients"`
-	MaxRejectedRecipients int      `json:"max_rejected_recipients"`
-	MaxMessageBytes       int      `json:"max_message_bytes"`
-	MaxHeaderBytes        int      `json:"max_header_bytes"`
-	MaxHops               int      `json:"max_hops"`
-	MaxDKIMSignatures     int      `json:"max_dkim_signatures"`
-	ReadTimeout           Duration `json:"read_timeout"`
-	WriteTimeout          Duration `json:"write_timeout"`
-	DataTimeout           Duration `json:"data_timeout"`
+	MaxConnections        int      `toml:"max_connections"`
+	MaxRecipients         int      `toml:"max_recipients"`
+	MaxRejectedRecipients int      `toml:"max_rejected_recipients"`
+	MaxMessageBytes       int      `toml:"max_message_bytes"`
+	MaxHeaderBytes        int      `toml:"max_header_bytes"`
+	MaxHops               int      `toml:"max_hops"`
+	MaxDKIMSignatures     int      `toml:"max_dkim_signatures"`
+	ReadTimeout           Duration `toml:"read_timeout"`
+	WriteTimeout          Duration `toml:"write_timeout"`
+	DataTimeout           Duration `toml:"data_timeout"`
 }
 
 // RateLimit limits the connections of one client address.
 type RateLimit struct {
-	Enabled   bool    `json:"enabled"`
-	PerSecond float64 `json:"per_second"`
-	Burst     int     `json:"burst"`
+	Enabled   bool    `toml:"enabled"`
+	PerSecond float64 `toml:"per_second"`
+	Burst     int     `toml:"burst"`
 }
 
 // Headers configures the fields that the relay adds to a message. It always
 // adds Received, because Gmail reads the address of the client there.
 type Headers struct {
 	// Prefix starts the names of the fields that belong to the relay.
-	Prefix                string `json:"prefix"`
-	AuthenticationResults bool   `json:"authentication_results"`
-	ReceivedSPF           bool   `json:"received_spf"`
-	Verdict               bool   `json:"verdict"`
+	Prefix                string `toml:"prefix"`
+	AuthenticationResults bool   `toml:"authentication_results"`
+	ReceivedSPF           bool   `toml:"received_spf"`
+	Verdict               bool   `toml:"verdict"`
 }
 
 // Filter says which mail the relay refuses and which mail it tags.
 type Filter struct {
-	SPF   Action `json:"spf"`
-	DMARC Action `json:"dmarc"`
-	RBL   RBL    `json:"rbl"`
+	SPF   Action `toml:"spf"`
+	DMARC Action `toml:"dmarc"`
+	RBL   RBL    `toml:"rbl"`
 	// NoReverseDNS matches a client address without a valid reverse name.
-	NoReverseDNS Action `json:"no_reverse_dns"`
+	NoReverseDNS Action `toml:"no_reverse_dns"`
 	// Malformed matches a header that mail programs can read in different
 	// ways, such as one with two From fields.
-	Malformed Action `json:"malformed"`
+	Malformed Action `toml:"malformed"`
 	// BlockedSenders and BlockedRecipients hold addresses and domains. A
 	// domain also matches its subdomains.
-	BlockedSenders    []string `json:"blocked_senders"`
-	BlockedRecipients []string `json:"blocked_recipients"`
+	BlockedSenders    []string `toml:"blocked_senders"`
+	BlockedRecipients []string `toml:"blocked_recipients"`
 	// BlockedNetworks are refused. TrustedNetworks skip every filter and the
 	// rate limit, but they can still send only to Domains.
-	BlockedNetworks []netip.Prefix `json:"blocked_networks"`
-	TrustedNetworks []netip.Prefix `json:"trusted_networks"`
-	HeaderRules     []HeaderRule   `json:"header_rules"`
+	BlockedNetworks []netip.Prefix `toml:"blocked_networks"`
+	TrustedNetworks []netip.Prefix `toml:"trusted_networks"`
+	HeaderRules     []HeaderRule   `toml:"header_rules"`
 }
 
 // RBL holds the DNS blocklists that the relay asks about a client address.
 type RBL struct {
-	Zones  []string `json:"zones"`
-	Action Action   `json:"action"`
+	Zones  []string `toml:"zones"`
+	Action Action   `toml:"action"`
 }
 
 // HeaderRule matches a header field against a regular expression.
 type HeaderRule struct {
-	Header  string         `json:"header"`
-	Pattern *regexp.Regexp `json:"pattern"`
-	Action  Action         `json:"action"`
+	Header  string         `toml:"header"`
+	Pattern *regexp.Regexp `toml:"pattern"`
+	Action  Action         `toml:"action"`
 }
 
 // Load reads and validates the file at path.
@@ -250,13 +252,12 @@ func defaults() *Config {
 // filter does not disable that filter.
 func Parse(r io.Reader) (*Config, error) {
 	c := defaults()
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(c); err != nil {
+	meta, err := toml.NewDecoder(r).Decode(c)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("the file must hold one JSON object, remove the text after it")
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown key %s, correct its name or put it under the right table", unknown[0])
 	}
 
 	for _, list := range [][]string{c.Domains, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
@@ -313,8 +314,11 @@ func (c *Config) validate() error {
 	if !prefixPattern.MatchString(c.Headers.Prefix) {
 		return fmt.Errorf("headers.prefix is %q, use letters, digits and hyphens, with X- at the start and a hyphen at the end", c.Headers.Prefix)
 	}
-	if c.RateLimit.Enabled && (c.RateLimit.PerSecond <= 0 || c.RateLimit.Burst <= 0) {
-		return errors.New("rate_limit.per_second and rate_limit.burst must be more than 0, set rate_limit.enabled to false to disable the limit")
+	// TOML has the numbers nan and inf. nan <= 0 is false.
+	rate := c.RateLimit.PerSecond
+	badRate := rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0)
+	if c.RateLimit.Enabled && (badRate || c.RateLimit.Burst <= 0) {
+		return errors.New("rate_limit.per_second and rate_limit.burst must be finite numbers more than 0, set rate_limit.enabled to false to disable the limit")
 	}
 
 	l := c.Limits

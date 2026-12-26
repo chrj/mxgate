@@ -12,9 +12,11 @@ import (
 	"time"
 )
 
+const minimal = "hostname = 'mx.example.com'\ndomains = ['example.com']\n"
+
 func writeConfig(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.json")
+	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -23,8 +25,8 @@ func writeConfig(t *testing.T, body string) string {
 
 func TestRunRefusesABadConfiguration(t *testing.T) {
 	for name, tt := range map[string]struct{ body, want string }{
-		"no domains":     {`{"hostname": "mx.example.com"}`, "domains"},
-		"no certificate": {`{"hostname": "mx.example.com", "domains": ["example.com"], "tls": {"cert_file": "missing", "key_file": "missing"}}`, "tls.cert_file"},
+		"no domains":     {`hostname = "mx.example.com"`, "domains"},
+		"no certificate": {minimal + "[tls]\ncert_file = 'missing'\nkey_file = 'missing'", "tls.cert_file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -46,7 +48,7 @@ func TestRunServesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The relay asks this closed port for DNS, so the test needs no network.
-	path := writeConfig(t, `{"listen": "`+addr+`", "hostname": "mx.example.com", "domains": ["example.com"], "dns": {"server": "127.0.0.1:1", "timeout": "100ms"}}`)
+	path := writeConfig(t, "listen = '"+addr+"'\n"+minimal+"[dns]\nserver = '127.0.0.1:1'\ntimeout = '100ms'")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

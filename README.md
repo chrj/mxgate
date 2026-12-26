@@ -13,7 +13,7 @@ flowchart LR
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit.
 - Each filter can reject a message, tag it as spam, or be off.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
-- One static binary and one JSON file. There is no database and no queue.
+- One static binary and one TOML file. There is no database and no queue.
 
 It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to Google.
 
@@ -52,7 +52,7 @@ The relay removes incoming fields that start with its own prefix. It also remove
    sudo install "$(go env GOPATH)/bin/google-workspace-relay" /usr/local/bin/
    ```
 
-2. Copy `config.example.json` to `/etc/google-workspace-relay/config.json`. Set `hostname`, `greeting` and `domains`.
+2. Copy `config.example.toml` to `/etc/google-workspace-relay/config.toml`. Set `hostname`, `greeting` and `domains`.
 3. Copy `deploy/google-workspace-relay.service` to `/etc/systemd/system/`. Set the two certificate paths.
 4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/google-workspace-relay`.
 5. Start the relay.
@@ -98,7 +98,17 @@ The default configuration rejects only mail that fails DMARC with `p=reject`. Th
 
 ## Configuration
 
-The configuration is one JSON file. The default path is `/etc/google-workspace-relay/config.json`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
+The configuration is one [TOML](https://toml.io) file. The default path is `/etc/google-workspace-relay/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
+
+`limits.max_hops` in this table is the key `max_hops` under `[limits]`. Put the keys without a dot, such as `hostname`, before the first table:
+
+```toml
+hostname = "mx.example.com"
+domains = ["example.com"]
+
+[limits]
+max_hops = 50
+```
 
 | Key | Default | Description |
 |---|---|---|
@@ -153,6 +163,15 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 | `filter.blocked_networks` | `[]` | Networks to reject, such as `192.0.2.0/24`. |
 | `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limit. They can still send only to `domains`. |
 | `filter.header_rules` | `[]` | Rules with `header`, `pattern` and `action`. `pattern` is a [Go regular expression](https://pkg.go.dev/regexp/syntax) for the decoded value. |
+
+Each header rule is a table of its own. In single quotes, a backslash of a pattern stays as it is:
+
+```toml
+[[filter.header_rules]]
+header = "Subject"
+pattern = '(?i)\bfree money\b'
+action = "tag"
+```
 
 Large public DNS resolvers do not work with many blocklists. Spamhaus, for example, refuses their queries. The relay reads such a refusal as "not listed" and writes a warning to the log. Run a resolver on the host, or set `dns.server`.
 

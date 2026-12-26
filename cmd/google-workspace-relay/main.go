@@ -44,7 +44,7 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("google-workspace-relay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", "/etc/google-workspace-relay/config.json", "path of the configuration file")
+	path := fs.String("config", "/etc/google-workspace-relay/config.toml", "path of the configuration file")
 	checkOnly := fs.Bool("check", false, "check the configuration and the TLS session with each upstream, then stop")
 	showVersion := fs.Bool("version", false, "print the version, then stop")
 	if err := fs.Parse(args); err != nil {

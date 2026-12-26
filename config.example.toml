@@ -1,0 +1,81 @@
+# The README describes each key. Only hostname and domains are required. The
+# other values here are examples or defaults.
+
+listen = ":25"
+hostname = "mx.example.com"
+greeting = "mx.example.com ESMTP ready."
+# The relay takes mail for these domains only. A subdomain needs its own entry.
+domains = ["example.com"]
+spool_dir = "/var/lib/google-workspace-relay"
+shutdown_timeout = "30s"
+
+[log]
+level = "INFO"  # DEBUG, INFO, WARN or ERROR
+format = "text" # text or json
+
+[audit]
+file = "/var/log/google-workspace-relay/audit.jsonl" # "-" is the standard output
+format = "json"                                      # text or json
+
+[tls]
+# The systemd unit gives the certificate to the relay at these paths.
+cert_file = "/run/credentials/google-workspace-relay.service/cert.pem"
+key_file = "/run/credentials/google-workspace-relay.service/key.pem"
+min_version = "1.2" # 1.2 or 1.3
+require = false     # true refuses a sender that does not use STARTTLS
+
+[upstream]
+addresses = ["smtp.google.com:25"]
+require_tls = true
+connect_timeout = "15s"
+command_timeout = "1m"
+data_timeout = "5m"
+
+[dns]
+server = "" # host:port of a resolver, or empty for the resolver of the system
+timeout = "10s"
+
+[limits]
+max_connections = 100
+max_recipients = 100
+max_rejected_recipients = 10
+max_message_bytes = 52_428_800
+max_header_bytes = 524_288
+max_hops = 100
+max_dkim_signatures = 10
+read_timeout = "1m"
+write_timeout = "1m"
+data_timeout = "10m"
+
+# The connections of each client address.
+[rate_limit]
+enabled = true
+per_second = 1
+burst = 20
+
+[headers]
+prefix = "X-Workspace-Relay-"
+authentication_results = true
+received_spf = true
+verdict = true
+
+# The action of a filter is "off", "tag" or "reject".
+[filter]
+spf = "tag"
+dmarc = "reject" # obeys the policy that the domain of the From field publishes
+no_reverse_dns = "off"
+malformed = "tag"
+blocked_senders = []    # addresses and domains
+blocked_recipients = [] # addresses and domains
+blocked_networks = []   # for example "192.0.2.0/24"
+trusted_networks = []   # networks that skip each filter
+
+[filter.rbl]
+zones = [] # for example "zen.spamhaus.org"
+action = "tag"
+
+# Repeat this table for each rule. The single quotes keep a backslash as it is.
+[[filter.header_rules]]
+header = "Subject"
+pattern = '(?i)^you have won'
+action = "tag"
