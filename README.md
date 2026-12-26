@@ -168,7 +168,7 @@ Some servers accept each recipient and send a bounce later. Behind the relay, su
 
 ### Routes
 
-A mailbox goes to the upstream if it has no route. Each route has exactly one destination:
+A mailbox goes to the upstream if it has no route. Each route has exactly one destination, and `copy` gives the message to more than one:
 
 ```toml
 [routes]
@@ -177,6 +177,10 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 "sales@example.com" = { smtp = ["mail.example.net:25"] }
 "*@example.net" = { maildir = "/var/mail/example.net" }
+"carol@example.com" = { copy = [
+  { upstream = true },
+  { maildir = "/var/mail/carol" },
+] }
 ```
 
 | Key | Destination |
@@ -185,12 +189,14 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 | `command` | A program on this host. It gets the message on its standard input. |
 | `forward` | Another address. The relay sends the message to the MX hosts of its domain. |
 | `smtp` | Other mail servers, as `host:port`. The relay tries them in order, and the address of the recipient stays the same. |
+| `upstream` | `true` sends the message to the upstream. Use it in a `copy`, or for a mailbox that a pattern must leave out. |
+| `copy` | A list of routes that each get the message. See [Copies](#copies). |
 | `sender` | Only for `forward`: the envelope sender of the forwarded message. |
 | `require_tls` | Only for `forward` and `smtp`: replaces `upstream.require_tls`. |
 
 - The filters come first, also for a mailbox with a route.
 - A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
-- The upstream does not see this mail, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
+- The upstream does not see mail for another destination, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
 
 #### Patterns
 
@@ -212,6 +218,27 @@ An address can be a pattern with the syntax of file names in a shell. It always 
 - If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the last one in ASCII order.
 - A pattern never adds a domain. The relay takes mail only for `domains`.
 - If a domain has a list in [`mailboxes`](#mailboxes), a route also makes the mailboxes that it names exist, such as `alice` or `ticket-*`. `*@example.com` names no mailbox, so the relay still refuses each mailbox that is not in the list.
+
+#### Copies
+
+`copy` holds any number of routes, of any kind. Each of them gets the message, but the sender gets only one answer. The relay therefore works in this order:
+
+1. At `RCPT TO`, it asks each server in the list. If one of them refuses the recipient or does not answer, the sender gets that error, and no destination gets the message.
+2. It stores the message in each Maildir, but a mail program does not see it yet.
+3. It sends the message to the servers and the programs, in the order of the list.
+4. It shows the message in each Maildir.
+
+This table shows what a fault in step 3 does:
+
+| Fault | Result |
+|---|---|
+| The first server or program does not take the message | The sender gets that error. No destination gets the message. |
+| Another one refuses the message for good | The sender gets a success, because a new try has the same result. The other destinations get the message. The log has a warning, and `upstream_reply` in the audit log holds the refusal. |
+| Another one has a temporary error | The sender sends the message again later. The ones that already took it can get it two times. A Maildir gets it one time. |
+
+Put the most important server or program first. A `copy` with one server and any number of Maildirs delivers to all of them or to none.
+
+A message for more than one recipient needs a transaction for each recipient if the `copy` has two servers or a program.
 
 #### Recipients with different destinations
 
@@ -321,7 +348,7 @@ Each line is one record of `log/slog`, by default as a JSON object. `msg` holds 
 | `failed` | The message did not arrive whole, or the relay had an internal error. |
 | `aborted` | The sender stopped before the message. |
 
-An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. `upstream` is the destination: a server, `maildir:` with a path, or `command:` with a program. `upstream_reply` is its reply. `id` is the same value as in the `Received` field.
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. `upstream` is the destination: a server, `maildir:` with a path, or `command:` with a program. `upstream_reply` is its reply. For a `copy`, both hold all destinations. `id` is the same value as in the `Received` field.
 
 This command shows what the relay rejected:
 
