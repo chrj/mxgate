@@ -91,6 +91,8 @@ func TestParseRoutes(t *testing.T) {
 [routes]
 "Alice@Example.com" = { maildir = "/mail/alice" }
 "bob@example.com" = { forward = "Bob@example.org", sender = "relay@example.com", require_tls = false }
+"erin@example.com" = { maildir = "/mail/erin/" }
+"frank@example.com" = { forward = "Frank@Bücher.example" }
 "bob+list@example.com" = { command = ["/usr/bin/list", "-v"] }
 "carol@example.com" = { smtp = ["a.example:25", "b.example:25"] }
 `))
@@ -105,6 +107,8 @@ func TestParseRoutes(t *testing.T) {
 		"bob+list@example.com":  {Command: []string{"/usr/bin/list", "-v"}},
 		"carol@example.com":     {SMTP: []string{"a.example:25", "b.example:25"}},
 		"dave@example.com":      {},
+		"erin@example.com":      {Maildir: "/mail/erin"},
+		"frank@example.com":     {Forward: "Frank@xn--bcher-kva.example"},
 		"+alice@example.com":    {},
 		"alice@sub.example.com": {},
 	} {
@@ -161,6 +165,8 @@ func TestParseRefuses(t *testing.T) {
 		"command by name":      {minimal + "[routes]\n'a@example.com' = { command = ['cat'] }", "slash"},
 		"bad forward":          {minimal + "[routes]\n'a@example.com' = { forward = 'example.org' }", "forward"},
 		"forward to itself":    {minimal + "[routes]\n'a@example.com' = { forward = 'b@Example.com' }", "comes back"},
+		"forward to its IDN":   {"hostname = 'mx.example.com'\nupstream.addresses = ['a.example:25']\ndomains = ['xn--bcher-kva.example']\n[routes]\n'a@xn--bcher-kva.example' = { forward = 'b@bücher.example' }", "comes back"},
+		"bad IDN":              {minimal + "[routes]\n'a@example.com' = { forward = 'a@xn--\u00fc.example' }", "forward"},
 		"bad sender":           {minimal + "[routes]\n'a@example.com' = { forward = 'a@example.org', sender = 'relay' }", "sender"},
 		"sender of maildir":    {minimal + "[routes]\n'a@example.com' = { maildir = '/m', sender = 'a@example.com' }", "sender"},
 		"TLS of maildir":       {minimal + "[routes]\n'a@example.com' = { maildir = '/m', require_tls = true }", "require_tls"},

@@ -18,8 +18,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/net/idna"
 )
 
 // Action is what the relay does with a message that a filter matches.
@@ -324,7 +326,7 @@ func Parse(r io.Reader) (*Config, error) {
 	if c.Mailboxes, err = lowerMailboxes(c.Mailboxes); err != nil {
 		return nil, err
 	}
-	if c.Routes, err = lowerRoutes(c.Routes); err != nil {
+	if c.Routes, err = normalRoutes(c.Routes); err != nil {
 		return nil, err
 	}
 	if err := c.validate(); err != nil {
@@ -333,12 +335,24 @@ func Parse(r io.Reader) (*Config, error) {
 	return c, nil
 }
 
-func lowerRoutes(in map[string]Route) (map[string]Route, error) {
+// normalRoutes gives each address and each path the form that the relay
+// compares and sends.
+func normalRoutes(in map[string]Route) (map[string]Route, error) {
 	out := make(map[string]Route, len(in))
 	for addr, route := range in {
 		addr = strings.ToLower(addr)
 		if _, ok := out[addr]; ok {
 			return nil, fmt.Errorf("routes: %q is there two times, remove one of them", addr)
+		}
+		if route.Maildir != "" {
+			route.Maildir = filepath.Clean(route.Maildir)
+		}
+		var err error
+		if route.Forward, err = asciiDomain(route.Forward); err != nil {
+			return nil, fmt.Errorf("routes: %q: forward: %w", addr, err)
+		}
+		if route.Sender, err = asciiDomain(route.Sender); err != nil {
+			return nil, fmt.Errorf("routes: %q: sender: %w", addr, err)
 		}
 		out[addr] = route
 	}
@@ -480,7 +494,11 @@ func (c *Config) validateRoute(addr string, r Route) error {
 	if r.Forward != "" && !isAddress(r.Forward) {
 		return fmt.Errorf("forward is %q, use an address such as alice@example.org", r.Forward)
 	}
-	if r.Forward != "" && slices.Contains(c.Domains, domainOf(r.Forward)) {
+	isOwn := func(domain string) bool {
+		ascii, err := asciiDomain(domain)
+		return err == nil && ascii == domainOf(r.Forward)
+	}
+	if r.Forward != "" && slices.ContainsFunc(c.Domains, isOwn) {
 		return fmt.Errorf("forward is %q, and its domain is in domains, so the message comes back to the relay. Give this mailbox the destination of that address", r.Forward)
 	}
 	if r.Sender != "" && (r.Forward == "" || !isAddress(r.Sender)) {
@@ -495,6 +513,20 @@ func (c *Config) validateRoute(addr string, r Route) error {
 		}
 	}
 	return nil
+}
+
+// asciiDomain writes an international domain of addr in the form that DNS uses.
+func asciiDomain(addr string) (string, error) {
+	at := strings.LastIndex(addr, "@")
+	domain := addr[at+1:]
+	if !strings.ContainsFunc(domain, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return addr, nil
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a domain, correct it: %w", domain, err)
+	}
+	return addr[:at+1] + ascii, nil
 }
 
 func domainOf(addr string) string {
