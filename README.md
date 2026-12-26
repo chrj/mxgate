@@ -193,6 +193,8 @@ If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM
 
 If rspamd does not answer, the message passes without the scan, and the relay writes a warning to the log. `google-workspace-relay -check` also makes sure that rspamd answers.
 
+rspamd refuses a request with large headers. The relay therefore gives it only the first 100 recipients of a message.
+
 1. Install rspamd on the host of the relay. Its [quick start](https://docs.rspamd.com/tutorials/quickstart) gives the steps.
 2. Run a DNS resolver on the host, because rspamd uses blocklists too.
 3. Set `filter.rspamd.action` to `tag`, and restart the relay.

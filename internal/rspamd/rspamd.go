@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The actions of rspamd that the relay makes decisions on.
@@ -27,6 +29,15 @@ const (
 // maxReply bounds the reply that the client reads.
 const maxReply = 8 << 20
 
+// rspamd refuses a request with more than 80 KiB of headers, and the message
+// then passes without a scan. These limits keep the headers below that size,
+// whatever the client sends. The length is the one of the longest address, from
+// RFC 5321 section 4.5.3.1.
+const (
+	maxValue      = 320
+	maxRecipients = 100
+)
+
 // Client asks the server at URL, such as http://127.0.0.1:11333. Timeout
 // bounds each request.
 type Client struct {
@@ -37,8 +48,11 @@ type Client struct {
 // httpClient opens a connection for each request. A server can close an idle
 // connection at any time, and net/http does not send a message again after
 // that. It also takes no proxy from the environment, because a request holds
-// a whole message.
-var httpClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+// a whole message. For the same reason, it does not follow a redirect.
+var httpClient = &http.Client{
+	Transport:     &http.Transport{DisableKeepAlives: true},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // Message is a message with what the SMTP session says about it.
 type Message struct {
@@ -81,7 +95,7 @@ func (c Client) Scan(ctx context.Context, m Message) (Result, error) {
 	return parse(body)
 }
 
-// Ping returns an error if the server does not answer.
+// Ping returns an error if the server does not answer as rspamd does.
 func (c Client) Ping(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
@@ -90,8 +104,14 @@ func (c Client) Ping(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("make the request for rspamd: %w", err)
 	}
-	_, err = do(req)
-	return err
+	body, err := do(req)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(body)) != "pong" {
+		return errors.New("the reply to /ping is not pong, does the URL point at rspamd?")
+	}
+	return nil
 }
 
 func (c Client) endpoint(path string) string { return strings.TrimSuffix(c.URL, "/") + path }
@@ -123,7 +143,7 @@ func (m Message) header() http.Header {
 	h.Set("Ip", m.ClientIP.String())
 	h.Set("Helo", headerValue(m.Helo))
 	h.Set("From", "<"+headerValue(m.Sender)+">")
-	for _, rcpt := range m.Recipients {
+	for _, rcpt := range m.Recipients[:min(len(m.Recipients), maxRecipients)] {
 		h.Add("Rcpt", "<"+headerValue(rcpt)+">")
 	}
 	if m.ClientName != "" {
@@ -132,15 +152,17 @@ func (m Message) header() http.Header {
 	return h
 }
 
-// headerValue replaces the control characters of s. net/http refuses a request
-// that has one, and a client could then get past the scan with its HELO name.
+// headerValue replaces each character of s that is not printable, and it cuts a
+// long value. net/http refuses a request with a control character, and a client
+// could then get past the scan with its HELO name.
 func headerValue(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+	s = strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
 			return '?'
 		}
 		return r
 	}, s)
+	return strings.ToValidUTF8(s[:min(len(s), maxValue)], "")
 }
 
 func parse(body []byte) (Result, error) {

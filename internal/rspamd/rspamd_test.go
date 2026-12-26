@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,23 +54,78 @@ func TestScanSendsTheMessageAndTheSession(t *testing.T) {
 	}
 }
 
-// The client chooses its HELO name. No name can stop the scan or add a header.
-func TestScanWithAControlCharacterInTheHELOName(t *testing.T) {
-	var helo, file string
+// The client chooses its HELO name and the addresses. No value can stop the
+// scan or add a header.
+func TestScanBoundsTheValuesOfTheClient(t *testing.T) {
+	tests := map[string]struct{ value, want string }{
+		"control characters": {"x\x01\r\nFile: /etc/hostname", "x???File: /etc/hostname"},
+		"invalid UTF-8":      {"a\xffb", "a?b"},
+		"not printable":      {"a\u202eb\u0085c", "a?b?c"},
+		"Unicode":            {"bücher.example", "bücher.example"},
+		"long":               {strings.Repeat("x", 60000), strings.Repeat("x", 320)},
+		"long invalid UTF-8": {strings.Repeat("\xff", 30000), strings.Repeat("?", 320)},
+		"long Unicode":       {"x" + strings.Repeat("é", 30000), "x" + strings.Repeat("é", 159)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got http.Header
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header
+				_, _ = io.WriteString(w, `{"action": "reject"}`)
+			}))
+			defer srv.Close()
+
+			m := message()
+			m.Helo, m.ClientName, m.Sender, m.Recipients = tt.value, tt.value, tt.value, []string{tt.value}
+			res, err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Scan(context.Background(), m)
+			if err != nil || res.Action != "reject" {
+				t.Fatalf("got %+v, %v, want the action reject", res, err)
+			}
+			for name, want := range map[string]string{
+				"Helo": tt.want, "Hostname": tt.want, "From": "<" + tt.want + ">", "Rcpt": "<" + tt.want + ">", "File": "",
+			} {
+				if got.Get(name) != want {
+					t.Errorf("%s: got %d bytes %.80q, want %d bytes %.80q", name, len(got.Get(name)), got.Get(name), len(want), want)
+				}
+			}
+		})
+	}
+}
+
+func TestScanBoundsTheNumberOfRecipients(t *testing.T) {
+	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		helo, file = r.Header.Get("Helo"), r.Header.Get("File")
+		got = r.Header.Values("Rcpt")
 		_, _ = io.WriteString(w, `{"action": "reject"}`)
 	}))
 	defer srv.Close()
 
 	m := message()
-	m.Helo = "x\x01\r\nFile: /etc/hostname"
-	res, err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Scan(context.Background(), m)
-	if err != nil || res.Action != "reject" {
-		t.Fatalf("got %+v, %v, want the action reject", res, err)
+	m.Recipients = slices.Repeat([]string{"b@example.com"}, 1000)
+	if _, err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Scan(context.Background(), m); err != nil {
+		t.Fatal(err)
 	}
-	if helo != "x???File: /etc/hostname" || file != "" {
-		t.Errorf("got the HELO name %q and the file %q", helo, file)
+	if len(got) != 100 {
+		t.Errorf("rspamd got %d recipients, want 100", len(got))
+	}
+}
+
+func TestScanDoesNotFollowARedirect(t *testing.T) {
+	followed := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followed = true
+		_, _ = io.WriteString(w, `{"action": "no action"}`)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer srv.Close()
+
+	_, err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Scan(context.Background(), message())
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("got %v, want an error with 307", err)
+	}
+	if followed {
+		t.Error("the client followed the redirect")
 	}
 }
 
@@ -123,17 +179,43 @@ func TestScanStopsAfterTheTimeout(t *testing.T) {
 }
 
 func TestPing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/ping" {
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	c := Client{URL: srv.URL, Timeout: 5 * time.Second}
-	if err := c.Ping(context.Background()); err != nil {
-		t.Errorf("got %v from a server that answers", err)
+	tests := map[string]struct {
+		status  int
+		reply   string
+		wantErr string
+	}{
+		"rspamd":          {200, "pong\r\n", ""},
+		"another service": {200, "<html>welcome</html>", "pong"},
+		"error status":    {404, "pong\r\n", "404"},
 	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.reply)
+			}))
+			defer srv.Close()
+
+			err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Ping(context.Background())
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("got %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("got %v, want an error with %q", err, tt.wantErr)
+			}
+			if path != "/ping" {
+				t.Errorf("got the path %q, want /ping", path)
+			}
+		})
+	}
+}
+
+func TestPingWithoutAServer(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	if err := c.Ping(context.Background()); err == nil {
+	if err := (Client{URL: srv.URL, Timeout: 5 * time.Second}).Ping(context.Background()); err == nil {
 		t.Error("got no error from a server that is down")
 	}
 }
