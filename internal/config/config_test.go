@@ -1,15 +1,20 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
-const minimal = `"hostname": "mx.example.com", "domains": ["Example.com"]`
+const minimal = `
+hostname = "mx.example.com"
+domains = ["Example.com"]
+`
 
 func TestParseDefaults(t *testing.T) {
-	c, err := Parse(strings.NewReader("{" + minimal + "}"))
+	c, err := Parse(strings.NewReader(minimal))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,22 +29,71 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestParseReadsEachKindOfValue(t *testing.T) {
+	c, err := Parse(strings.NewReader(minimal + `
+[log]
+level = "WARN"
+[upstream]
+addresses = ["a.example:25", "b.example:25"]
+connect_timeout = "90s"
+[rate_limit]
+per_second = 2
+[filter]
+trusted_networks = ["192.0.2.0/24", "2001:db8::/32"]
+[[filter.header_rules]]
+header = "Subject"
+pattern = '\bfree\b'
+action = "reject"
+[[filter.header_rules]]
+header = "X-Mailer"
+pattern = "^bulk"
+action = "tag"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Log.Level != slog.LevelWarn || c.RateLimit.PerSecond != 2 || c.Upstream.ConnectTimeout.D() != 90*time.Second {
+		t.Errorf("wrong values: %+v, %+v, %+v", c.Log, c.RateLimit, c.Upstream)
+	}
+	if got := strings.Join(c.Upstream.Addresses, " "); got != "a.example:25 b.example:25" {
+		t.Errorf("upstream.addresses: got %s", got)
+	}
+	// A key that a table does not name keeps its default.
+	if !c.RateLimit.Enabled || c.RateLimit.Burst != 20 || c.Filter.DMARC != Reject {
+		t.Errorf("a default is gone: %+v, %+v", c.RateLimit, c.Filter)
+	}
+	if n := c.Filter.TrustedNetworks; len(n) != 2 || n[0].String() != "192.0.2.0/24" || n[1].String() != "2001:db8::/32" {
+		t.Errorf("filter.trusted_networks: got %v", n)
+	}
+	rules := c.Filter.HeaderRules
+	if len(rules) != 2 || !rules[0].Pattern.MatchString("a free gift") || rules[0].Action != Reject || rules[1].Header != "X-Mailer" {
+		t.Errorf("filter.header_rules: got %+v", rules)
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
-		"unknown key":    {`{` + minimal + `, "filters": {}}`, "unknown field"},
-		"no domain":      {`{"hostname": "mx.example.com"}`, "domains"},
-		"short hostname": {`{"hostname": "mx"}`, "hostname"},
-		"no key":         {`{` + minimal + `, "tls": {"cert_file": "c"}}`, "tls.key_file"},
-		"TLS required":   {`{` + minimal + `, "tls": {"require": true}}`, "tls.require"},
-		"bad format":     {`{` + minimal + `, "audit": {"format": "xml"}}`, "audit.format"},
-		"bad prefix":     {`{` + minimal + `, "headers": {"prefix": "Received"}}`, "headers.prefix"},
-		"zero limit":     {`{` + minimal + `, "limits": {"max_hops": 0}}`, "limits.max_hops"},
-		"bad duration":   {`{` + minimal + `, "dns": {"timeout": "5"}}`, "missing unit"},
-		"bad action":     {`{` + minimal + `, "filter": {"spf": "refuse"}}`, "filter.spf"},
-		"bad upstream":   {`{` + minimal + `, "upstream": {"addresses": ["smtp.google.com"]}}`, "host:port"},
-		"bad pattern":    {`{` + minimal + `, "filter": {"header_rules": [{"header": "Subject", "pattern": "(", "action": "tag"}]}}`, "missing closing"},
-		"no rule action": {`{` + minimal + `, "filter": {"header_rules": [{"header": "Subject", "pattern": "x"}]}}`, "header_rules[0].action"},
-		"trailing text":  {`{` + minimal + `} {}`, "one JSON object"},
+		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
+		"unknown key":          {minimal + "[filter]\nsfp = 'reject'", "unknown key filter.sfp"},
+		"unknown key in rule":  {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'\naction = 'tag'\n[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'\naction = 'tag'\nregex = 'y'", "unknown key filter.header_rules.regex"},
+		"key under a table":    {"domains = ['example.com']\n[log]\nhostname = 'mx.example.com'", "unknown key log.hostname"},
+		"key two times":        {minimal + "[filter]\nspf = 'reject'\nspf = 'off'", "spf"},
+		"no domain":            {"hostname = 'mx.example.com'", "domains"},
+		"short hostname":       {"hostname = 'mx'", "hostname"},
+		"no key":               {minimal + "[tls]\ncert_file = 'c'", "tls.key_file"},
+		"TLS required":         {minimal + "[tls]\nrequire = true", "tls.require"},
+		"TLS version as float": {minimal + "[tls]\nmin_version = 1.2", "min_version"},
+		"bad format":           {minimal + "[audit]\nformat = 'xml'", "audit.format"},
+		"bad prefix":           {minimal + "[headers]\nprefix = 'Received'", "headers.prefix"},
+		"zero limit":           {minimal + "[limits]\nmax_hops = 0", "limits.max_hops"},
+		"bad duration":         {minimal + "[dns]\ntimeout = '5'", "missing unit"},
+		"duration as number":   {minimal + "[dns]\ntimeout = 5", "missing unit"},
+		"bad network":          {minimal + "[filter]\nblocked_networks = ['192.0.2.0']", "192.0.2.0"},
+		"bad action":           {minimal + "[filter]\nspf = 'refuse'", "filter.spf"},
+		"bad upstream":         {minimal + "[upstream]\naddresses = ['smtp.google.com']", "host:port"},
+		"bad pattern":          {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = '('\naction = 'tag'", "missing closing"},
+		"no rule action":       {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'", "header_rules[0].action"},
+		"JSON":                 {`{"hostname": "mx.example.com"}`, "line 1"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -52,7 +106,7 @@ func TestParseRefuses(t *testing.T) {
 }
 
 func TestExampleIsValid(t *testing.T) {
-	f, err := os.Open("../../config.example.json")
+	f, err := os.Open("../../config.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

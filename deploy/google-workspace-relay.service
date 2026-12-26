@@ -5,7 +5,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/google-workspace-relay -config /etc/google-workspace-relay/config.json
+ExecStart=/usr/local/bin/google-workspace-relay -config /etc/google-workspace-relay/config.toml
 Restart=on-failure
 RestartSec=5
 # Keep this longer than shutdown_timeout.

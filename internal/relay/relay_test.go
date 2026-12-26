@@ -71,12 +71,12 @@ func newWorld(t *testing.T, o options) *world {
 	w.google.StartSTARTTLS()
 	t.Cleanup(w.google.Close)
 
-	cfg, err := config.Parse(strings.NewReader(`{
-		"hostname": "mx.example.com",
-		"domains": ["example.com"],
-		"upstream": {"addresses": ["` + w.google.Addr + `"]},
-		"filter": {"rbl": {"zones": ["bl.example"]}}
-	}`))
+	cfg, err := config.Parse(strings.NewReader(`
+		hostname = "mx.example.com"
+		domains = ["example.com"]
+		upstream.addresses = ["` + w.google.Addr + `"]
+		filter.rbl.zones = ["bl.example"]
+	`))
 	if err != nil {
 		t.Fatal(err)
 	}
