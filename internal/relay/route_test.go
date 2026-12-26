@@ -210,19 +210,46 @@ func TestNextDestinationAfterARefusal(t *testing.T) {
 	}
 }
 
-// A route makes its mailbox exist, also if the list of the domain does not
-// hold it.
+// A route makes the mailboxes that it names exist, also if the list of the
+// domain does not hold them. A route for each mailbox of a domain names none, so
+// the list still applies.
 func TestRouteAndMailboxes(t *testing.T) {
-	o := routes(map[string]config.Route{"alice@example.com": {Maildir: filepath.Join(t.TempDir(), "alice")}})
+	dir := t.TempDir()
+	route := func(name string) config.Route { return config.Route{Maildir: filepath.Join(dir, name)} }
+	o := routes(map[string]config.Route{
+		"alice@example.com": route("alice"), "ticket-*@example.com": route("tickets"), "*@example.com": route("rest"),
+		"*@open.example": route("open"),
+	})
 	base := o.config
 	o.config = func(c *config.Config) {
 		base(c)
+		c.Domains = []string{"example.com", "open.example"}
 		c.Mailboxes = map[string][]string{"example.com": {"bob"}}
 	}
 	w := newWorld(t, o)
-	for to, want := range map[string]int{"alice@example.com": 250, "Alice+news@example.com": 250, "bob@example.com": 250, "carol@example.com": 550} {
-		if got := w.send("a@example.net", to, good); got != want {
-			t.Errorf("%s: got %d, want %d", to, got, want)
+	for _, tt := range []struct {
+		to     string
+		code   int
+		folder string
+	}{
+		{"alice@example.com", 250, "alice"},
+		{"Alice+news@example.com", 250, "alice"},
+		{"ticket-7@example.com", 250, "tickets"},
+		{"bob@example.com", 250, "rest"},
+		{"carol@example.com", 550, "rest"},
+		{"carol@open.example", 250, "open"},
+		{"carol@example.org", 550, "open"},
+	} {
+		count := func() int {
+			found, _ := filepath.Glob(filepath.Join(dir, tt.folder, "new", "*"))
+			return len(found)
+		}
+		want := count()
+		if tt.code == 250 {
+			want++
+		}
+		if got := w.send("a@example.net", tt.to, good); got != tt.code || count() != want {
+			t.Errorf("%s: got %d and %d messages in %s, want %d and %d", tt.to, got, count(), tt.folder, tt.code, want)
 		}
 	}
 }

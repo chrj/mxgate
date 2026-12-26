@@ -176,6 +176,7 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 "tickets@example.com" = { command = ["/usr/local/bin/new-ticket", "--queue", "support"] }
 "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 "sales@example.com" = { smtp = ["mail.example.net:25"] }
+"*@example.net" = { maildir = "/var/mail/example.net" }
 ```
 
 | Key | Destination |
@@ -188,9 +189,26 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 | `require_tls` | Only for `forward` and `smtp`: replaces `upstream.require_tls`. |
 
 - The filters come first, also for a mailbox with a route.
-- A route for `alice` also takes mail for `alice+news`, if that address has no route of its own.
-- The relay takes mail for a mailbox with a route, also if the list in [`mailboxes`](#mailboxes) does not hold it.
+- A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
 - The upstream does not see this mail, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
+
+#### Patterns
+
+A `*` in the address stands for any number of characters, also for none:
+
+| Address | Matches |
+|---|---|
+| `*@example.net` | Each mailbox of `example.net` |
+| `ticket-*@example.com` | `ticket-1@example.com`, `ticket-new@example.com` |
+| `*@*.example.com` | Each mailbox of each subdomain in `domains`, but not of `example.com` itself |
+| `abuse@*` | `abuse` at each domain in `domains` |
+
+- If more than one route matches, the one with the most characters before the `@` wins. A `*` does not count. `alice@example.com` and `abuse@*` thus win over `*@example.com`.
+- If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the first one in ASCII order.
+- A pattern never adds a domain. The relay takes mail only for `domains`.
+- If a domain has a list in [`mailboxes`](#mailboxes), a route also makes the mailboxes that it names exist, such as `alice` or `ticket-*`. `*@example.com` names no mailbox, so the relay still refuses each mailbox that is not in the list.
+
+#### Recipients with different destinations
 
 The sender gets one answer to a message, so all recipients of a transaction must have the same destination. If a message has recipients with different destinations, the relay takes the ones that match the first recipient. The others get `452`, and the sender sends the message to them in a new transaction. Some senders wait some minutes before they do this.
 

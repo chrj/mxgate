@@ -92,6 +92,7 @@ func TestParseRoutes(t *testing.T) {
 "Alice@Example.com" = { maildir = "/mail/alice" }
 "bob@example.com" = { forward = "Bob@example.org", sender = "relay@example.com", require_tls = false }
 "erin@example.com" = { maildir = "/mail/erin/" }
+"*@example.com" = { maildir = "/mail/rest" }
 "frank@example.com" = { forward = "Frank@Bücher.example" }
 "bob+list@example.com" = { command = ["/usr/bin/list", "-v"] }
 "carol@example.com" = { smtp = ["a.example:25", "b.example:25"] }
@@ -106,15 +107,61 @@ func TestParseRoutes(t *testing.T) {
 		"bob+x@example.com":     {Forward: "Bob@example.org", Sender: "relay@example.com", RequireTLS: &no},
 		"bob+list@example.com":  {Command: []string{"/usr/bin/list", "-v"}},
 		"carol@example.com":     {SMTP: []string{"a.example:25", "b.example:25"}},
-		"dave@example.com":      {},
+		"dave@example.com":      {Maildir: "/mail/rest"},
 		"erin@example.com":      {Maildir: "/mail/erin"},
 		"frank@example.com":     {Forward: "Frank@xn--bcher-kva.example"},
-		"+alice@example.com":    {},
+		"+alice@example.com":    {Maildir: "/mail/rest"},
 		"alice@sub.example.com": {},
 	} {
 		got, ok := c.Route(rcpt)
 		if !reflect.DeepEqual(got, want) || ok != !reflect.DeepEqual(want, Route{}) {
 			t.Errorf("%s: got %+v, %t, want %+v", rcpt, got, ok, want)
+		}
+	}
+}
+
+func TestRoutePatterns(t *testing.T) {
+	c := Config{Routes: map[string]Route{}}
+	for _, pattern := range []string{
+		"*@example.net", "*@*.example.net", "alice@example.net", "ticket-*@example.net", "ticket-*-eu@example.net",
+		"*-list@example.net", "alice+*@example.net", "alice+vip@example.net", "abuse@*",
+		"x*@tie.example", "*x@tie.example", "a*a*a@stars.example",
+		"a@short.example", "a*@short.example",
+	} {
+		c.Routes[pattern] = Route{Maildir: pattern}
+	}
+	for rcpt, want := range map[string]string{
+		"bob@example.net":             "*@example.net",
+		"Bob+tag@Example.NET":         "*@example.net",
+		"bob@sub.example.net":         "*@*.example.net",
+		"bob@badexample.net":          "",
+		"bob@example.net.evil":        "",
+		`"x@example.net"@example.org`: "",
+		`"x@example.org"@example.net`: "*@example.net",
+		"alice@example.net":           "alice@example.net",
+		"alice+news@example.net":      "alice+*@example.net",
+		"alice+vip@example.net":       "alice+vip@example.net",
+		"malice@example.net":          "*@example.net",
+		"ticket-1@example.net":        "ticket-*@example.net",
+		"ticket-@example.net":         "ticket-*@example.net",
+		"ticket-1-eu@example.net":     "ticket-*-eu@example.net",
+		"ticket-eu@example.net":       "ticket-*@example.net",
+		"dev-list+tag@example.net":    "*-list@example.net",
+		"abuse@example.org":           "abuse@*",
+		"abuse@example.net":           "abuse@*",
+		"abuse+x@sub.example.net":     "abuse@*",
+		"a@short.example":             "a@short.example",
+		"xx@tie.example":              "*x@tie.example",
+		"aaa@stars.example":           "a*a*a@stars.example",
+		"abaca@stars.example":         "a*a*a@stars.example",
+		"aa@stars.example":            "",
+		"carol@example.org":           "",
+	} {
+		for range 20 { // The order of a map changes.
+			if got, ok := c.Route(rcpt); got.Maildir != want || ok != (want != "") {
+				t.Errorf("%s: got %q, %t, want %q", rcpt, got.Maildir, ok, want)
+				break
+			}
 		}
 	}
 }
@@ -158,6 +205,8 @@ func TestParseRefuses(t *testing.T) {
 		"route of no domain":   {minimal + "[routes]\n'a@example.org' = { maildir = '/m' }", "a@example.org"},
 		"route of a name":      {minimal + "[routes]\n'alice' = { maildir = '/m' }", "whole address"},
 		"route two times":      {minimal + "[routes]\n'a@example.com' = { maildir = '/m' }\n'A@example.com' = { maildir = '/n' }", "two times"},
+		"pattern, no domain":   {minimal + "[routes]\n'*' = { maildir = '/m' }", "whole address"},
+		"pattern of others":    {minimal + "[routes]\n'*@*.example.com' = { maildir = '/m' }", "*@*.example.com"},
 		"empty route":          {minimal + "[routes]\n'a@example.com' = {}", "exactly one"},
 		"two destinations":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', forward = 'a@example.org' }", "exactly one"},
 		"unknown route key":    {minimal + "[routes]\n'a@example.com' = { mailbox = '/m' }", "mailbox"},

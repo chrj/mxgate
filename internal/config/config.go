@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -51,7 +52,7 @@ type Config struct {
 	// The upstream decides for a domain without an entry.
 	Mailboxes map[string][]string `toml:"mailboxes"`
 	// Routes holds the destination of each mailbox that does not go to the
-	// upstream, by address.
+	// upstream, by address. A star in an address stands for any characters.
 	Routes          map[string]Route `toml:"routes"`
 	SpoolDir        string           `toml:"spool_dir"`
 	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
@@ -124,7 +125,7 @@ type Upstream struct {
 	DataTimeout    Duration `toml:"data_timeout"`
 }
 
-// Route is the destination of one mailbox. Exactly one of Maildir, Command,
+// Route is the destination of a mailbox. Exactly one of Maildir, Command,
 // Forward and SMTP is set.
 type Route struct {
 	// Maildir is the path of a Maildir on this host.
@@ -145,20 +146,83 @@ type Route struct {
 	RequireTLS *bool `toml:"require_tls"`
 }
 
-// Route returns the route of the mailbox rcpt. A route also takes mail with a
-// tag, such as alice+news, if that address has no route of its own.
+// Route returns the route of the mailbox rcpt.
 func (c *Config) Route(rcpt string) (Route, bool) {
-	rcpt = strings.ToLower(rcpt)
-	if route, ok := c.Routes[rcpt]; ok {
-		return route, true
-	}
-	at := strings.LastIndex(rcpt, "@")
-	if at < 0 {
-		return Route{}, false
-	}
-	base, _, _ := strings.Cut(rcpt[:at], "+")
-	route, ok := c.Routes[base+rcpt[at:]]
+	route, ok := c.Routes[c.findRoute(rcpt)]
 	return route, ok
+}
+
+// RouteNames reports whether a route names the mailbox rcpt. A route for each
+// mailbox of a domain, such as *@example.com, names none of them.
+func (c *Config) RouteNames(rcpt string) bool {
+	local, _ := splitAddress(c.findRoute(rcpt))
+	return strings.Trim(local, "*") != ""
+}
+
+// findRoute returns the address of the most specific route that matches rcpt,
+// or the empty string.
+func (c *Config) findRoute(rcpt string) string {
+	best := ""
+	for pattern := range c.Routes {
+		if matchesMailbox(pattern, rcpt) && (best == "" || moreSpecific(pattern, best)) {
+			best = pattern
+		}
+	}
+	return best
+}
+
+// matchesMailbox reports whether pattern matches rcpt, with or without its tag.
+// A star does not match the at sign before the domain.
+func matchesMailbox(pattern, rcpt string) bool {
+	patternLocal, patternDomain := splitAddress(pattern)
+	local, domain := splitAddress(strings.ToLower(rcpt))
+	base, _, _ := strings.Cut(local, "+")
+	return matches(patternDomain, domain) && (matches(patternLocal, local) || matches(patternLocal, base))
+}
+
+// matches reports whether pattern matches the whole of s. A star stands for any
+// number of characters, also for none.
+func matches(pattern, s string) bool {
+	first, rest, star := strings.Cut(pattern, "*")
+	if !star {
+		return pattern == s
+	}
+	s, ok := strings.CutPrefix(s, first)
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "*")
+	last := parts[len(parts)-1]
+	for _, part := range parts[:len(parts)-1] {
+		if _, s, ok = strings.Cut(s, part); !ok {
+			return false
+		}
+	}
+	return strings.HasSuffix(s, last)
+}
+
+// moreSpecific reports whether the pattern a wins over b. The part before the at
+// sign decides first, so that abuse@* wins over *@example.com. The order of the
+// characters comes last, so that the result is always the same.
+func moreSpecific(a, b string) bool {
+	aLocal, aDomain := splitAddress(a)
+	bLocal, bDomain := splitAddress(b)
+	return cmp.Or(
+		cmp.Compare(fixed(aLocal), fixed(bLocal)),
+		cmp.Compare(fixed(aDomain), fixed(bDomain)),
+		cmp.Compare(strings.Count(b, "*"), strings.Count(a, "*")),
+		cmp.Compare(b, a),
+	) > 0
+}
+
+// fixed returns the number of bytes of pattern that are not a star.
+func fixed(pattern string) int { return len(pattern) - strings.Count(pattern, "*") }
+
+// splitAddress returns the part of addr before the last at sign and the part
+// after it.
+func splitAddress(addr string) (local, domain string) {
+	at := strings.LastIndex(addr, "@")
+	return addr[:max(at, 0)], addr[at+1:]
 }
 
 // DNS configures the lookups of the relay.
@@ -471,8 +535,9 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) validateRoute(addr string, r Route) error {
-	if !isAddress(addr) || !slices.Contains(c.Domains, domainOf(addr)) {
-		return errors.New("write a whole address, such as alice@example.com, with a domain that is in domains")
+	matchesDomain := func(domain string) bool { return matches(domainOf(addr), domain) }
+	if !isAddress(addr) || !slices.ContainsFunc(c.Domains, matchesDomain) {
+		return errors.New("write a whole address, such as alice@example.com or *@example.com, with a domain that is in domains")
 	}
 
 	set := 0
