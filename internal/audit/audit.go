@@ -51,6 +51,10 @@ type Event struct {
 	// Verdict is "clean" or "spam", and Reasons says which filters matched.
 	Verdict string
 	Reasons []string
+	// RspamdAction is empty if rspamd did not scan the message.
+	RspamdAction  string
+	RspamdScore   float64
+	RspamdSymbols []string
 	// Error is the reply to the client, or the fault behind it.
 	Error string
 	// Upstream is the server that took the message, and UpstreamReply is its
@@ -104,6 +108,7 @@ func (e Event) attrs() []slog.Attr {
 		{"message_id", e.MessageID},
 		{"sha256", e.SHA256},
 		{"verdict", e.Verdict},
+		{"rspamd_action", e.RspamdAction},
 		{"error", e.Error},
 		{"upstream", e.Upstream},
 		{"upstream_reply", e.UpstreamReply},
@@ -120,10 +125,14 @@ func (e Event) attrs() []slog.Attr {
 		{"rbl", e.RBL},
 		{"dkim", e.DKIM},
 		{"reasons", e.Reasons},
+		{"rspamd_symbols", e.RspamdSymbols},
 	} {
 		if len(v.values) > 0 {
 			attrs = append(attrs, slog.Any(v.key, v.values))
 		}
+	}
+	if e.RspamdAction != "" {
+		attrs = append(attrs, slog.Float64("rspamd_score", e.RspamdScore))
 	}
 	if e.Bytes > 0 {
 		attrs = append(attrs, slog.Int64("bytes", e.Bytes))

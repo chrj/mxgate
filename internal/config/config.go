@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -173,6 +174,16 @@ type Filter struct {
 	BlockedNetworks []netip.Prefix `toml:"blocked_networks"`
 	TrustedNetworks []netip.Prefix `toml:"trusted_networks"`
 	HeaderRules     []HeaderRule   `toml:"header_rules"`
+	Rspamd          Rspamd         `toml:"rspamd"`
+}
+
+// Rspamd configures the scan of a message with an rspamd server.
+type Rspamd struct {
+	Action Action `toml:"action"`
+	// URL is the address of the normal worker of rspamd. The relay sends it
+	// each message as a whole.
+	URL     string   `toml:"url"`
+	Timeout Duration `toml:"timeout"`
 }
 
 // RBL holds the DNS blocklists that the relay asks about a client address.
@@ -243,6 +254,8 @@ func defaults() *Config {
 			RBL:          RBL{Action: Tag},
 			NoReverseDNS: Off,
 			Malformed:    Tag,
+			// rspamd stops a scan after 8 seconds by default.
+			Rspamd: Rspamd{Action: Off, URL: "http://127.0.0.1:11333", Timeout: Duration(10 * time.Second)},
 		},
 	}
 }
@@ -341,6 +354,7 @@ func (c *Config) validate() error {
 		{"limits.read_timeout", int64(l.ReadTimeout)},
 		{"limits.write_timeout", int64(l.WriteTimeout)},
 		{"limits.data_timeout", int64(l.DataTimeout)},
+		{"filter.rspamd.timeout", int64(c.Filter.Rspamd.Timeout)},
 	} {
 		if v.value <= 0 {
 			return fmt.Errorf("%s must be more than 0", v.key)
@@ -355,6 +369,11 @@ func isHostPort(s string) bool {
 }
 
 func (f *Filter) validate() error {
+	u, err := url.Parse(f.Rspamd.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("filter.rspamd.url: %q must be a URL such as http://127.0.0.1:11333", f.Rspamd.URL)
+	}
+
 	actions := []struct {
 		key    string
 		action Action
@@ -364,6 +383,7 @@ func (f *Filter) validate() error {
 		{"filter.rbl.action", f.RBL.Action},
 		{"filter.no_reverse_dns", f.NoReverseDNS},
 		{"filter.malformed", f.Malformed},
+		{"filter.rspamd.action", f.Rspamd.Action},
 	}
 	for i, rule := range f.HeaderRules {
 		if rule.Header == "" || rule.Pattern == nil {
