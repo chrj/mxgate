@@ -71,6 +71,16 @@ action = "tag"
 	}
 }
 
+func TestParseMailboxes(t *testing.T) {
+	c, err := Parse(strings.NewReader(minimal + "[mailboxes]\n'Example.com' = ['Alice', 'bob']"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Mailboxes["example.com"], " "); got != "alice bob" {
+		t.Errorf("got %q, want the mailboxes in lower case", got)
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
@@ -100,6 +110,12 @@ func TestParseRefuses(t *testing.T) {
 		"rspamd without URL":   {minimal + "[filter.rspamd]\nurl = ''", "filter.rspamd.url"},
 		"rspamd without http":  {minimal + "[filter.rspamd]\nurl = '127.0.0.1:11333'", "filter.rspamd.url"},
 		"rspamd without time":  {minimal + "[filter.rspamd]\ntimeout = '0s'", "filter.rspamd.timeout"},
+		"mailbox of no domain": {minimal + "[mailboxes]\n'example.org' = ['alice']", "example.org"},
+		"mailbox as address":   {minimal + "[mailboxes]\n'example.com' = ['alice@example.com']", "alice@example.com"},
+		"empty mailbox":        {minimal + "[mailboxes]\n'example.com' = ['']", "mailboxes"},
+		"no mailbox":           {minimal + "[mailboxes]\n'example.com' = []", "no mailbox"},
+		"domain two times":     {minimal + "[mailboxes]\n'example.com' = ['alice']\n'Example.com' = ['bob']", "two times"},
+		"domain not in quotes": {minimal + "[mailboxes]\nexample.com = ['alice']", "mailboxes"},
 		"JSON":                 {`{"hostname": "mx.example.com"}`, "line 1"},
 	}
 	for name, tt := range tests {

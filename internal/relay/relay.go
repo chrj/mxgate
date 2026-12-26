@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/textproto"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -218,22 +219,34 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 	return clientError(err)
 }
 
-// checkEnvelope applies the filters that need no message.
+// checkEnvelope makes the decisions that need no message. The mailbox comes
+// last, so that a client that a filter refuses does not learn which mailboxes
+// exist.
 func (r *Relay) checkEnvelope(s *session, rcpt string) error {
+	if !containsFold(r.Config.Domains, strings.ToLower(message.Domain(rcpt))) {
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
+	}
+	if !s.trusted {
+		if err := r.filterEnvelope(s, rcpt); err != nil {
+			return err
+		}
+	}
+	if !hasMailbox(r.Config.Mailboxes, rcpt) {
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
+	}
+	return nil
+}
+
+// filterEnvelope applies the filters that need no message. The recipient comes
+// last, for the same reason as the mailbox in checkEnvelope.
+func (r *Relay) filterEnvelope(s *session, rcpt string) error {
 	f := r.Config.Filter
-	domain := strings.ToLower(message.Domain(rcpt))
 
 	switch {
-	case !containsFold(r.Config.Domains, domain):
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
-	case s.trusted:
-		return nil
 	case contains(f.BlockedNetworks, s.ip):
 		return blocked("The network of " + s.ip.String() + " is blocked here")
 	case matchesAddress(f.BlockedSenders, s.tx.sender):
 		return blocked("The sender is blocked here")
-	case matchesAddress(f.BlockedRecipients, rcpt):
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The recipient takes no mail"}
 	case f.RBL.Action == config.Reject && len(s.rbl) > 0:
 		return blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(s.rbl, ", ")))
 	case f.NoReverseDNS == config.Reject && s.clientName == "":
@@ -242,6 +255,8 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 23}, Message: fmt.Sprintf("The SPF record of %s does not permit %s", s.tx.spf.Domain, s.ip)}
 	case f.SPF == config.Reject && s.tx.spf.Result == check.TempError:
 		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 24}, Message: "The lookup of the SPF record of " + s.tx.spf.Domain + " failed"}
+	case matchesAddress(f.BlockedRecipients, rcpt):
+		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The recipient takes no mail"}
 	}
 	return nil
 }
@@ -372,6 +387,22 @@ func containsFold(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// hasMailbox reports whether rcpt can exist. A domain without a list can hold
+// each mailbox. A listed mailbox also takes mail with a tag, such as
+// alice+news. RFC 5321 section 4.5.1 asks each domain to take mail for the
+// postmaster.
+func hasMailbox(mailboxes map[string][]string, rcpt string) bool {
+	rcpt = strings.ToLower(rcpt)
+	domain := message.Domain(rcpt)
+	names, ok := mailboxes[domain]
+	if !ok {
+		return true
+	}
+	local := strings.TrimSuffix(rcpt, "@"+domain)
+	base, _, _ := strings.Cut(local, "+")
+	return base == "postmaster" || slices.Contains(names, local) || slices.Contains(names, base)
 }
 
 // matchesAddress reports whether the list holds addr, its domain or a parent

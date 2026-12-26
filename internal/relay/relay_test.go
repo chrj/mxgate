@@ -220,6 +220,104 @@ func TestIsNoOpenRelay(t *testing.T) {
 	}
 }
 
+func TestMailboxes(t *testing.T) {
+	list := func(c *config.Config) {
+		c.Domains = []string{"example.com", "open.example"}
+		c.Mailboxes = map[string][]string{"example.com": {"alice", "bob+list"}}
+	}
+	trusted := func(c *config.Config) {
+		list(c)
+		c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.7/32")}
+	}
+	tests := map[string]struct {
+		config func(*config.Config)
+		to     string
+		code   int
+	}{
+		"listed":                        {list, "alice@example.com", 250},
+		"another case":                  {list, "Alice@Example.COM", 250},
+		"with a tag":                    {list, "alice+news@example.com", 250},
+		"postmaster":                    {list, "Postmaster@example.com", 250},
+		"listed with a tag":             {list, "bob+list@example.com", 250},
+		"another tag than the list":     {list, "bob+other@example.com", 550},
+		"unknown":                       {list, "carol@example.com", 550},
+		"part of a listed name":         {list, "ali@example.com", 550},
+		"only a tag":                    {list, "+alice@example.com", 550},
+		"at sign in the name":           {list, `"alice@example.com"@example.com`, 550},
+		"unknown from a trusted client": {trusted, "carol@example.com", 550},
+		"domain without a list":         {list, "carol@open.example", 250},
+		"unknown domain":                {list, "alice@example.org", 550},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{config: tt.config})
+			if got := w.send("a@example.net", tt.to, good); got != tt.code {
+				t.Fatalf("got %d, want %d", got, tt.code)
+			}
+			if tt.code == 250 {
+				if msgs := w.mail.Messages(); len(msgs) != 1 || msgs[0].Recipients[0] != tt.to {
+					t.Errorf("Google got %+v, want one message for %s", msgs, tt.to)
+				}
+				return
+			}
+			if n := len(w.google.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with Google, want 0", n)
+			}
+			if e := w.events(); len(e) != 1 || e[0].Action != "rejected" || e[0].Recipients[0] != tt.to {
+				t.Errorf("wrong audit events: %+v", e)
+			}
+		})
+	}
+}
+
+// The reply to a client that a filter refuses must not show which mailboxes
+// exist or are blocked.
+func TestFiltersHideTheMailboxes(t *testing.T) {
+	tests := map[string]struct {
+		config func(*config.Config)
+		dns    func(*dnstest.Resolver)
+		code   int
+	}{
+		"blocked network": {config: func(c *config.Config) {
+			c.Filter.BlockedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+		}, code: 554},
+		"blocked sender": {config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"example.net"} }, code: 554},
+		"listed": {
+			config: func(c *config.Config) { c.Filter.RBL.Action = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} },
+			code:   554,
+		},
+		"no reverse name": {
+			config: func(c *config.Config) { c.Filter.NoReverseDNS = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.PTR = nil },
+			code:   554,
+		},
+		"SPF": {
+			config: func(c *config.Config) { c.Filter.SPF = config.Reject },
+			dns:    func(r *dnstest.Resolver) { r.TXT["example.net"] = []string{"v=spf1 -all"} },
+			code:   550,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{dns: tt.dns, config: func(c *config.Config) {
+				c.Mailboxes = map[string][]string{"example.com": {"alice", "bob"}}
+				c.Filter.BlockedRecipients = []string{"bob@example.com"}
+				tt.config(c)
+			}})
+			for _, to := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+				if got := w.send("a@example.net", to, good); got != tt.code {
+					t.Errorf("%s: got %d, want %d", to, got, tt.code)
+				}
+			}
+			e := w.events()
+			if len(e) != 3 || e[0].Error != e[1].Error || e[0].Error != e[2].Error {
+				t.Errorf("want the same reply for each mailbox, got %+v", e)
+			}
+		})
+	}
+}
+
 func TestFilters(t *testing.T) {
 	listed := func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} }
 	forged := strings.Replace(good, "a@example.net", "ceo@example.com", 1)
