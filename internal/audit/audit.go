@@ -57,8 +57,8 @@ type Event struct {
 	RspamdSymbols []string
 	// Error is the reply to the client, or the fault behind it.
 	Error string
-	// Upstream is the server that took the message, and UpstreamReply is its
-	// answer.
+	// Upstream is the destination of the message: a server, a Maildir or a
+	// program. UpstreamReply is its answer.
 	Upstream      string
 	UpstreamReply string
 	DurationMS    int64

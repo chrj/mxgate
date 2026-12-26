@@ -23,6 +23,9 @@ type Dialer struct {
 	// TLSConfig is the base for the TLS configuration of each connection. If
 	// it has no ServerName, the relay expects the host of the address.
 	TLSConfig *tls.Config
+	// DialContext opens each connection. If it is nil, the relay uses
+	// net.Dialer.
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Transaction is one mail transaction on a connection of its own.
@@ -84,8 +87,11 @@ func (d Dialer) connect(ctx context.Context, addr string) (*Transaction, error) 
 		return nil, fmt.Errorf("read the upstream address %q: %w", addr, err)
 	}
 
-	dialer := net.Dialer{Timeout: d.Config.ConnectTimeout.D()}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	dial := d.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: d.Config.ConnectTimeout.D()}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", addr, err)
 	}
@@ -113,7 +119,7 @@ func (d Dialer) handshake(client *smtp.Client, host string) error {
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {
 		if d.Config.RequireTLS {
-			return errors.New("the server does not offer STARTTLS, and upstream.require_tls is true")
+			return errors.New("the server does not offer STARTTLS, and require_tls is true")
 		}
 		return nil
 	}

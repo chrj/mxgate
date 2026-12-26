@@ -14,6 +14,7 @@ type Resolver struct {
 	TXT    map[string][]string
 	IP     map[string][]string
 	PTR    map[string][]string
+	MX     map[string][]string
 	Broken map[string]bool
 }
 
@@ -36,10 +37,17 @@ func (r Resolver) LookupTXT(ctx context.Context, name string) ([]string, error) 
 	return r.find(ctx, r.TXT, name)
 }
 
-// LookupMX finds no name.
+// LookupMX looks name up in MX. The first host has the best preference.
 func (r Resolver) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
-	_, err := r.find(ctx, nil, name)
-	return nil, err
+	hosts, err := r.find(ctx, r.MX, name)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]*net.MX, 0, len(hosts))
+	for i, host := range hosts {
+		records = append(records, &net.MX{Host: host, Pref: uint16(i)}) //nolint:gosec // a test has few hosts
+	}
+	return records, nil
 }
 
 // LookupIPAddr looks host up in IP.

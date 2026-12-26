@@ -28,18 +28,18 @@ import (
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/route"
 	"github.com/chrj/mxgate/internal/rspamd"
-	"github.com/chrj/mxgate/internal/upstream"
 )
 
 // Relay is the application. Set every field, and then call Install.
 type Relay struct {
-	Config   *config.Config
-	Checker  check.Checker
-	Rspamd   rspamd.Client
-	Upstream upstream.Dialer
-	Audit    *audit.Log
-	Logger   *slog.Logger
+	Config  *config.Config
+	Checker check.Checker
+	Rspamd  rspamd.Client
+	Router  route.Router
+	Audit   *audit.Log
+	Logger  *slog.Logger
 }
 
 // session is the state of one client connection. The server runs the hooks of
@@ -61,8 +61,11 @@ type transaction struct {
 	sender  string
 	spf     message.Result
 	rcpts   []string
-	up      *upstream.Transaction
-	// broken is the error that ended the upstream session early.
+	// up is the transaction with the destination that the first recipient
+	// chose, and dest is the key of that destination.
+	up   route.Transaction
+	dest string
+	// broken is the error that ended the session with the destination early.
 	broken error
 }
 
@@ -174,7 +177,9 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 	}
 
 	if err := r.takeRecipient(ctx, s, rcpt); err != nil {
-		s.rejected++
+		if !errors.Is(err, errOtherDestination) {
+			s.rejected++
+		}
 		e := r.event(s, peer, "recipient", err)
 		e.Recipients = []string{rcpt}
 		r.record(ctx, e)
@@ -184,7 +189,13 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 	return ctx, nil
 }
 
-// takeRecipient asks the filters and then the upstream. Each error is an
+// errOtherDestination asks the client to send the message to the recipient in a
+// transaction of its own. The client gets one reply to a message, and two
+// destinations can give two answers. RFC 5321 section 4.5.3.1.10 has this reply
+// for a recipient that does not fit in the transaction.
+var errOtherDestination = smtpd.Error{Code: 452, Enhanced: smtpd.EnhancedCode{4, 5, 3}, Message: "This recipient has another destination, send the message to it in a new transaction"}
+
+// takeRecipient asks the filters and then the destination. Each error is an
 // smtpd.Error.
 func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) error {
 	if s.rejected >= r.Config.Limits.MaxRejectedRecipients {
@@ -194,25 +205,35 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 		return err
 	}
 
-	if s.tx.up == nil && s.tx.broken == nil {
-		up, err := r.Upstream.Begin(ctx, s.tx.sender)
+	dest := r.Router.Find(rcpt)
+	if s.tx.up != nil && s.tx.dest != dest.Key {
+		if len(s.tx.rcpts) > 0 {
+			return errOtherDestination
+		}
+		// The destination refused each recipient until now.
+		s.tx.up.Close()
+		s.tx.up, s.tx.broken = nil, nil
+	}
+	if s.tx.up == nil {
+		up, err := r.Router.Begin(ctx, dest, s.tx.sender)
 		if err != nil {
-			r.Logger.WarnContext(ctx, "no upstream took the transaction", "id", s.tx.id, "error", err)
+			r.Logger.WarnContext(ctx, "the destination did not take the transaction",
+				"id", s.tx.id, "recipient", rcpt, "error", err)
 			return clientError(err)
 		}
-		s.tx.up = up
+		s.tx.up, s.tx.dest = up, dest.Key
 	}
 	if s.tx.broken != nil {
 		return clientError(s.tx.broken)
 	}
 
-	err := s.tx.up.Rcpt(rcpt)
+	err := s.tx.up.Rcpt(dest.Recipient)
 	if err == nil {
 		return nil
 	}
 	var reply *textproto.Error
 	if !errors.As(err, &reply) || reply.Code == 421 {
-		r.Logger.WarnContext(ctx, "the upstream session broke", "id", s.tx.id, "error", err)
+		r.Logger.WarnContext(ctx, "the session with the destination broke", "id", s.tx.id, "error", err)
 		s.tx.broken = err
 		s.tx.up.Close()
 	}
@@ -231,7 +252,7 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 			return err
 		}
 	}
-	if !hasMailbox(r.Config.Mailboxes, rcpt) {
+	if _, ok := r.Config.Route(rcpt); !ok && !hasMailbox(r.Config.Mailboxes, rcpt) {
 		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
 	}
 	return nil
@@ -337,9 +358,13 @@ func (r *Relay) record(ctx context.Context, e audit.Event) {
 // enhancedPrefix matches the status code of RFC 3463 at the start of a line.
 var enhancedPrefix = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3})\s+`)
 
-// clientError returns the reply for the client: the answer of the upstream,
+// clientError returns the reply for the client: the answer of the destination,
 // or a temporary error if there is none.
 func clientError(err error) smtpd.Error {
+	var own smtpd.Error
+	if errors.As(err, &own) {
+		return own
+	}
 	var reply *textproto.Error
 	if !errors.As(err, &reply) || reply.Code < 400 || reply.Code > 599 {
 		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 4, 1}, Message: "The connection to the mailbox server failed, the message is not delivered"}

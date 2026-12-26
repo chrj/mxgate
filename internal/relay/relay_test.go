@@ -27,6 +27,7 @@ import (
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/dnstest"
+	"github.com/chrj/mxgate/internal/route"
 	"github.com/chrj/mxgate/internal/rspamd"
 	"github.com/chrj/mxgate/internal/upstream"
 )
@@ -47,6 +48,7 @@ type auditLine struct {
 	RspamdAction  string       `json:"rspamd_action"`
 	RspamdScore   float64      `json:"rspamd_score"`
 	Error         string       `json:"error"`
+	Upstream      string       `json:"upstream"`
 	UpstreamReply string       `json:"upstream_reply"`
 }
 
@@ -56,6 +58,7 @@ type world struct {
 	t        *testing.T
 	upstream *smtptest.Server
 	mail     *smtptest.Recorder
+	app      *Relay
 	relay    *smtptest.Server
 	audit    *bytes.Buffer
 }
@@ -105,13 +108,18 @@ func newWorld(t *testing.T, o options) *world {
 	}
 
 	r := &Relay{
-		Config:   cfg,
-		Checker:  check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
-		Rspamd:   rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()},
-		Upstream: upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.upstream.ClientTLSConfig()},
-		Audit:    audit.New(slog.NewJSONHandler(w.audit, nil)),
-		Logger:   slog.New(slog.DiscardHandler),
+		Config:  cfg,
+		Checker: check.Checker{Resolver: dns, Timeout: 5 * time.Second, MaxDKIMSignatures: 10},
+		Rspamd:  rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()},
+		Router: route.Router{
+			Config:   cfg,
+			Dialer:   upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.upstream.ClientTLSConfig()},
+			Resolver: dns,
+		},
+		Audit:  audit.New(slog.NewJSONHandler(w.audit, nil)),
+		Logger: slog.New(slog.DiscardHandler),
 	}
+	w.app = r
 	w.relay = smtptest.NewUnstartedPipeServer(nil)
 	w.relay.PeerAddr = &net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 40000}
 	r.Install(w.relay.Config)

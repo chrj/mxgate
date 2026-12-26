@@ -32,7 +32,7 @@ func (r *Relay) deliver(ctx context.Context, peer smtpd.Peer, env *smtpd.Envelop
 		return ctx, err
 	}
 	if s.tx == nil || s.tx.up == nil {
-		return ctx, errors.New("the message came without an upstream transaction")
+		return ctx, errors.New("the message came without a transaction with a destination")
 	}
 
 	e := r.event(s, peer, "message", nil)
@@ -48,7 +48,7 @@ func (r *Relay) deliver(ctx context.Context, peer smtpd.Peer, env *smtpd.Envelop
 	return ctx, err
 }
 
-// process checks the message and sends it to the upstream. It writes what it
+// process checks the message and sends it to the destination. It writes what it
 // learns to e.
 func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *smtpd.Envelope, e *audit.Event) error {
 	if s.tx.broken != nil {
@@ -138,10 +138,10 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		Verdict:    e.Verdict,
 		Reasons:    e.Reasons,
 	}
-	e.Upstream = s.tx.up.Addr
-	reply, err := s.tx.up.Send(io.MultiReader(bytes.NewReader(trace.Prepend(header)), body))
+	e.Upstream = s.tx.up.Name()
+	reply, err := s.tx.up.Send(ctx, io.MultiReader(bytes.NewReader(trace.Prepend(header)), body))
 	if err != nil {
-		r.Logger.WarnContext(ctx, "the upstream did not take the message", "id", s.tx.id, "error", err)
+		r.Logger.WarnContext(ctx, "the destination did not take the message", "id", s.tx.id, "destination", s.tx.up.Name(), "error", err)
 		return clientError(err)
 	}
 	e.UpstreamReply = reply
