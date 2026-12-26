@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -313,8 +314,11 @@ func (c *Config) validate() error {
 	if !prefixPattern.MatchString(c.Headers.Prefix) {
 		return fmt.Errorf("headers.prefix is %q, use letters, digits and hyphens, with X- at the start and a hyphen at the end", c.Headers.Prefix)
 	}
-	if c.RateLimit.Enabled && (c.RateLimit.PerSecond <= 0 || c.RateLimit.Burst <= 0) {
-		return errors.New("rate_limit.per_second and rate_limit.burst must be more than 0, set rate_limit.enabled to false to disable the limit")
+	// TOML has the numbers nan and inf. nan <= 0 is false.
+	rate := c.RateLimit.PerSecond
+	badRate := rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0)
+	if c.RateLimit.Enabled && (badRate || c.RateLimit.Burst <= 0) {
+		return errors.New("rate_limit.per_second and rate_limit.burst must be finite numbers more than 0, set rate_limit.enabled to false to disable the limit")
 	}
 
 	l := c.Limits
