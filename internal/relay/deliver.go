@@ -48,8 +48,8 @@ func (r *Relay) deliver(ctx context.Context, peer smtpd.Peer, env *smtpd.Envelop
 	return ctx, err
 }
 
-// process checks the message and sends it to Google. It writes what it learns
-// to e.
+// process checks the message and sends it to the upstream. It writes what it
+// learns to e.
 func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *smtpd.Envelope, e *audit.Event) error {
 	if s.tx.broken != nil {
 		return clientError(s.tx.broken)

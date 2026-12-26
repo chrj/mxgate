@@ -1,5 +1,5 @@
 [Unit]
-Description=Mail relay in front of Google Workspace
+Description=Mail relay in front of a mail server
 Documentation=https://github.com/chrj/mxgate
 Wants=network-online.target
 After=network-online.target

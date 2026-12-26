@@ -1,4 +1,4 @@
-// Package upstream sends a message to Google with net/smtp.
+// Package upstream sends a message to a mail server with net/smtp.
 package upstream
 
 import (
@@ -151,8 +151,9 @@ func (t *Transaction) Rcpt(addr string) error {
 // msg fails, the caller must close the transaction, and the server drops the
 // part that it got.
 //
-// Client.Data of net/smtp does not return the reply, which holds the queue ID
-// of Google. Send therefore writes DATA on the connection of the client.
+// Client.Data of net/smtp does not return the reply, which can hold the
+// queue ID of the server. Send therefore writes DATA on the connection of the
+// client.
 func (t *Transaction) Send(msg io.Reader) (string, error) {
 	text := t.client.Text
 	err := t.command(func() error {

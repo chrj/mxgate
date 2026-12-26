@@ -1,6 +1,5 @@
-// Command mxgate is an MX server that stands in front of
-// Google Workspace. It filters the incoming mail, writes an audit log and
-// relays the rest to Google.
+// Command mxgate is an MX server that stands in front of a mail server. It
+// filters the incoming mail, writes an audit log and relays the rest.
 package main
 
 import (

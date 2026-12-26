@@ -45,7 +45,7 @@ type Config struct {
 	Greeting string   `toml:"greeting"`
 	Domains  []string `toml:"domains"`
 	// Mailboxes holds the local parts of the addresses that exist, by domain.
-	// Google decides for a domain without an entry.
+	// The upstream decides for a domain without an entry.
 	Mailboxes       map[string][]string `toml:"mailboxes"`
 	SpoolDir        string              `toml:"spool_dir"`
 	ShutdownTimeout Duration            `toml:"shutdown_timeout"`
@@ -106,7 +106,7 @@ func (t TLS) Version() uint16 {
 	return tls.VersionTLS12
 }
 
-// Upstream configures the connection to Google.
+// Upstream configures the connection to the mail server that gets the messages.
 type Upstream struct {
 	// Addresses have the form "host:port". The relay tries them in order.
 	Addresses []string `toml:"addresses"`
@@ -149,7 +149,7 @@ type RateLimit struct {
 }
 
 // Headers configures the fields that the relay adds to a message. It always
-// adds Received, because Gmail reads the address of the client there.
+// adds Received, because the upstream can read the address of the client there.
 type Headers struct {
 	// Prefix starts the names of the fields that belong to the relay.
 	Prefix                string `toml:"prefix"`
@@ -300,7 +300,7 @@ func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
 			out[domain] = append(out[domain], strings.ToLower(name))
 		}
 		if len(names) == 0 {
-			return nil, fmt.Errorf("mailboxes: %q has no mailbox, add one, or remove the domain from the table to let Google decide", domain)
+			return nil, fmt.Errorf("mailboxes: %q has no mailbox, add one, or remove the domain from the table to let the upstream decide", domain)
 		}
 	}
 	return out, nil
@@ -311,7 +311,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("hostname %q must be the full name of the MX host, for example mx.example.com", c.Hostname)
 	}
 	if len(c.Domains) == 0 {
-		return errors.New("domains must hold at least one domain that Google Workspace receives mail for")
+		return errors.New("domains must hold at least one domain that the upstream receives mail for")
 	}
 	for _, d := range c.Domains {
 		if d == "" || strings.ContainsAny(d, "@ ") {

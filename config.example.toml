@@ -63,7 +63,7 @@ received_spf = true
 verdict = true
 
 # The mailboxes of a domain. The relay refuses each other mailbox. Without an
-# entry for the domain, Google decides.
+# entry for the domain, the upstream decides.
 [mailboxes]
 # "example.com" = ["alice", "sales"]
 
