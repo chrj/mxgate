@@ -42,7 +42,7 @@ func (p Program) Deliver(ctx context.Context, timeout time.Duration, sender, rec
 	defer cancel()
 
 	stderr := &head{max: maxStderr}
-	cmd := exec.CommandContext(ctx, p[0], p[1:]...) //nolint:gosec // the command comes from the configuration
+	cmd := exec.CommandContext(ctx, p[0], p[1:]...) // #nosec G204 -- the command comes from the configuration and not from the sender
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SENDER=" + sender, "RECIPIENT=" + recipient}
 	cmd.Stdin = withReturnPath(sender, msg)
 	cmd.Stderr = stderr
