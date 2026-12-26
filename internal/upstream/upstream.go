@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/metrics"
 )
 
 // Dialer opens transactions with the first server that takes one.
@@ -26,15 +27,17 @@ type Dialer struct {
 	// DialContext opens each connection. If it is nil, the relay uses
 	// net.Dialer.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	Metrics     *metrics.Set
 }
 
 // Transaction is one mail transaction on a connection of its own.
 type Transaction struct {
 	// Addr is the server that took the transaction.
-	Addr   string
-	cfg    config.Upstream
-	conn   net.Conn
-	client *smtp.Client
+	Addr    string
+	cfg     config.Upstream
+	conn    net.Conn
+	client  *smtp.Client
+	metrics *metrics.Set
 }
 
 // Begin connects and sends MAIL FROM. It tries the next address after each
@@ -43,12 +46,16 @@ type Transaction struct {
 func (d Dialer) Begin(ctx context.Context, sender string) (*Transaction, error) {
 	var errs []error
 	for _, addr := range d.Config.Addresses {
+		start := time.Now()
 		t, err := d.connect(ctx, addr)
+		d.Metrics.Upstream(addr, metrics.Connect, start, err)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
+		start = time.Now()
 		err = t.command(func() error { return t.client.Mail(sender) })
+		d.Metrics.Upstream(addr, metrics.Mail, start, err)
 		if err == nil {
 			return t, nil
 		}
@@ -105,7 +112,7 @@ func (d Dialer) connect(ctx context.Context, addr string) (*Transaction, error) 
 		_ = conn.Close()
 		return nil, fmt.Errorf("read the greeting of %s: %v", addr, err) //nolint:errorlint // see the comment on connect
 	}
-	t := &Transaction{Addr: addr, cfg: d.Config, conn: conn, client: client}
+	t := &Transaction{Addr: addr, cfg: d.Config, conn: conn, client: client, metrics: d.Metrics}
 	if err := d.handshake(client, host); err != nil {
 		t.Close()
 		return nil, fmt.Errorf("open a session with %s: %v", addr, err) //nolint:errorlint // see the comment on connect
@@ -147,7 +154,10 @@ func (t *Transaction) command(fn func() error) error {
 // Rcpt sends RCPT TO. The error wraps a *textproto.Error if the server refused
 // the recipient. The transaction is good for more recipients after that.
 func (t *Transaction) Rcpt(addr string) error {
-	if err := t.command(func() error { return t.client.Rcpt(addr) }); err != nil {
+	start := time.Now()
+	err := t.command(func() error { return t.client.Rcpt(addr) })
+	t.metrics.Upstream(t.Addr, metrics.Rcpt, start, err)
+	if err != nil {
 		return fmt.Errorf("send RCPT TO to %s: %w", t.Addr, err)
 	}
 	return nil

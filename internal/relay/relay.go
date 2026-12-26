@@ -28,6 +28,7 @@ import (
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/metrics"
 	"github.com/chrj/mxgate/internal/route"
 	"github.com/chrj/mxgate/internal/rspamd"
 )
@@ -40,6 +41,7 @@ type Relay struct {
 	Router  route.Router
 	Audit   *audit.Log
 	Logger  *slog.Logger
+	Metrics *metrics.Set
 }
 
 // session is the state of one client connection. The server runs the hooks of
@@ -48,6 +50,7 @@ type session struct {
 	id         string
 	ip         netip.Addr
 	trusted    bool
+	open       bool // the metrics count the connection as open
 	clientName string
 	rbl        []string
 	rejected   int // the number of refused recipients
@@ -112,7 +115,7 @@ func (r *Relay) Install(srv *smtpd.Server) {
 			r.abort(ctx, peer)
 			return ctx
 		},
-		Disconnect: func(ctx context.Context, peer smtpd.Peer, _ error) { r.abort(ctx, peer) },
+		Disconnect: func(ctx context.Context, peer smtpd.Peer, _ error) { r.disconnect(ctx, peer) },
 	})
 	srv.Handler = r.deliver
 }
@@ -133,13 +136,20 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 
 	if !s.trusted {
 		if err := allow(ctx, peer); err != nil {
+			r.Metrics.Connection(metrics.RateLimited)
 			r.record(ctx, r.event(s, peer, "connection", err))
 			return ctx, err
 		}
 	}
+	s.open = true
+	r.Metrics.Connection(metrics.Accepted)
+	r.Metrics.Open(1)
 
+	start := time.Now()
 	var err error
-	if s.clientName, err = r.Checker.ReverseName(ctx, s.ip); err != nil {
+	s.clientName, err = r.Checker.ReverseName(ctx, s.ip)
+	r.Metrics.Check("reverse_dns", start, reverseResult(s.clientName, err))
+	if err != nil {
 		r.Logger.WarnContext(ctx, "the reverse lookup failed, the client gets no name",
 			"session", s.id, "client_ip", s.ip, "error", err)
 	}
@@ -147,8 +157,40 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 	if rbl.Action == config.Off || s.trusted {
 		return ctx, nil
 	}
+	start = time.Now()
 	s.rbl = r.Checker.Listed(ctx, peer, rbl.Zones)
+	result := "clean"
+	if len(s.rbl) > 0 {
+		result = "listed"
+	}
+	r.Metrics.Check("rbl", start, result)
 	return ctx, nil
+}
+
+func reverseResult(name string, err error) string {
+	switch {
+	case err != nil:
+		return check.TempError
+	case name == "":
+		return check.None
+	default:
+		return check.Pass
+	}
+}
+
+func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer) {
+	r.abort(ctx, peer)
+	s, err := sessionFrom(ctx)
+	if err != nil {
+		// The server refuses a connection over max_connections before the
+		// other hooks run.
+		r.Metrics.Connection(metrics.OverLimit)
+		return
+	}
+	if s.open {
+		s.open = false
+		r.Metrics.Open(-1)
+	}
 }
 
 // mail does the SPF check. It refuses nothing: the relay refuses at RCPT TO, so
@@ -158,12 +200,9 @@ func (r *Relay) mail(ctx context.Context, peer smtpd.Peer, sender string) (conte
 	if err != nil {
 		return ctx, err
 	}
-	s.tx = &transaction{
-		id:      rand.Text(),
-		started: time.Now(),
-		sender:  sender,
-		spf:     r.Checker.SPF(ctx, peer, sender),
-	}
+	s.tx = &transaction{id: rand.Text(), started: time.Now(), sender: sender}
+	s.tx.spf = r.Checker.SPF(ctx, peer, sender)
+	r.Metrics.Check("spf", s.tx.started, s.tx.spf.Result)
 	return ctx, nil
 }
 
@@ -183,9 +222,11 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 		e := r.event(s, peer, "recipient", err)
 		e.Recipients = []string{rcpt}
 		r.record(ctx, e)
+		r.Metrics.Recipient(string(e.Action))
 		return ctx, err
 	}
 	s.tx.rcpts = append(s.tx.rcpts, rcpt)
+	r.Metrics.Recipient(string(audit.Accepted))
 	return ctx, nil
 }
 
@@ -248,7 +289,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 // exist.
 func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 	if !containsFold(r.Config.Domains, strings.ToLower(message.Domain(rcpt))) {
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"}
+		return r.refusal("domains", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"})
 	}
 	if !s.trusted {
 		if err := r.filterEnvelope(s, rcpt); err != nil {
@@ -256,7 +297,7 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 		}
 	}
 	if !r.Config.RouteNames(rcpt) && !hasMailbox(r.Config.Mailboxes, rcpt) {
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
+		return r.refusal("mailboxes", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"})
 	}
 	return nil
 }
@@ -268,21 +309,31 @@ func (r *Relay) filterEnvelope(s *session, rcpt string) error {
 
 	switch {
 	case contains(f.BlockedNetworks, s.ip):
-		return blocked("The network of " + s.ip.String() + " is blocked here")
+		return r.refusal("blocked_networks", blocked("The network of "+s.ip.String()+" is blocked here"))
 	case matchesAddress(f.BlockedSenders, s.tx.sender):
-		return blocked("The sender is blocked here")
+		return r.refusal("blocked_senders", blocked("The sender is blocked here"))
 	case f.RBL.Action == config.Reject && len(s.rbl) > 0:
-		return blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(s.rbl, ", ")))
+		return r.refusal("rbl", blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(s.rbl, ", "))))
 	case f.NoReverseDNS == config.Reject && s.clientName == "":
-		return blocked(fmt.Sprintf("The address %s has no reverse name that resolves back to it, add a PTR record", s.ip))
+		return r.refusal("no_reverse_dns", blocked(fmt.Sprintf("The address %s has no reverse name that resolves back to it, add a PTR record", s.ip)))
 	case f.SPF == config.Reject && s.tx.spf.Result == check.Fail:
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 23}, Message: fmt.Sprintf("The SPF record of %s does not permit %s", s.tx.spf.Domain, s.ip)}
+		return r.refusal("spf", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 23}, Message: fmt.Sprintf("The SPF record of %s does not permit %s", s.tx.spf.Domain, s.ip)})
 	case f.SPF == config.Reject && s.tx.spf.Result == check.TempError:
-		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 24}, Message: "The lookup of the SPF record of " + s.tx.spf.Domain + " failed"}
+		return r.refusal("spf", smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 24}, Message: "The lookup of the SPF record of " + s.tx.spf.Domain + " failed"})
 	case matchesAddress(f.BlockedRecipients, rcpt):
-		return smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The recipient takes no mail"}
+		return r.refusal("blocked_recipients", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The recipient takes no mail"})
 	}
 	return nil
+}
+
+// refusal counts the match of a filter and returns the reply for the client.
+func (r *Relay) refusal(filter string, reply smtpd.Error) error {
+	action := "reject"
+	if reply.Code < 500 {
+		action = "defer"
+	}
+	r.Metrics.Filter(filter, action)
+	return reply
 }
 
 func blocked(msg string) smtpd.Error {
@@ -303,6 +354,7 @@ func (r *Relay) abort(ctx context.Context, peer smtpd.Peer) {
 		e := r.event(s, peer, "message", nil)
 		e.Action = audit.Aborted
 		r.record(ctx, e)
+		r.Metrics.Message(string(e.Action))
 	}
 	s.tx = nil
 }
@@ -353,6 +405,7 @@ func actionFor(err error) audit.Action {
 // the upstream at that point, so a fault here goes to the operational log.
 func (r *Relay) record(ctx context.Context, e audit.Event) {
 	if err := r.Audit.Write(ctx, e); err != nil {
+		r.Metrics.AuditLost()
 		r.Logger.ErrorContext(ctx, "the audit log lost an event",
 			"session", e.Session, "id", e.ID, "stage", e.Stage, "action", e.Action, "error", err)
 	}

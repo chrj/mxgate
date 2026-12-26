@@ -9,12 +9,14 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/local"
 	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/metrics"
 	"github.com/chrj/mxgate/internal/upstream"
 )
 
@@ -28,7 +30,7 @@ type MXResolver interface {
 }
 
 // Router opens transactions. Dialer holds the configuration of the upstream,
-// which also gives the timeouts of each other destination.
+// which also gives the timeouts and the metrics of each other destination.
 type Router struct {
 	Config   *config.Config
 	Dialer   upstream.Dialer
@@ -91,7 +93,7 @@ func (r Router) Find(rcpt string) Destination {
 
 // Begin opens a transaction with each target of d for a message from sender.
 func (r Router) Begin(ctx context.Context, d Destination, sender string) (*Transaction, error) {
-	t := &Transaction{}
+	t := &Transaction{metrics: r.Dialer.Metrics}
 	for _, p := range d.parts {
 		target, err := r.begin(ctx, p, sender)
 		if err != nil {
@@ -111,7 +113,11 @@ func (r Router) begin(ctx context.Context, p part, sender string) (target, error
 		return &program{command: p.route.Command, sender: sender, recipient: p.recipient, timeout: r.Dialer.Config.DataTimeout}, nil
 	}
 
+	start := time.Now()
 	dialer, err := r.dialer(ctx, p.route)
+	if p.route.Forward != "" {
+		r.Dialer.Metrics.Upstream(message.Domain(p.route.Forward), metrics.Lookup, start, err)
+	}
 	if err != nil {
 		return nil, err
 	}

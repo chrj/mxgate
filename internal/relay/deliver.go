@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/chrj/smtpd/v2"
@@ -44,6 +45,7 @@ func (r *Relay) deliver(ctx context.Context, peer smtpd.Peer, env *smtpd.Envelop
 	}
 	e.DurationMS = time.Since(s.tx.started).Milliseconds()
 	r.record(ctx, e)
+	r.Metrics.Message(string(e.Action))
 	s.tx = nil
 	return ctx, err
 }
@@ -65,6 +67,8 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	}
 	e.Bytes = spool.size
 	e.SHA256 = spool.sum
+	r.Metrics.Received(spool.size)
+	defer r.Metrics.Processed(time.Now())
 
 	header, _, err := message.ReadHeader(spool.reader(), r.Config.Limits.MaxHeaderBytes)
 	if errors.Is(err, message.ErrHeaderTooLarge) {
@@ -78,7 +82,9 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	}
 
 	f := findings{malformed: header.Malformed}
+	start := time.Now()
 	f.dkim, err = r.Checker.DKIM(ctx, spool.reader())
+	r.Metrics.Check("dkim", start, dkimResults(f.dkim, err)...)
 	if err != nil {
 		// The library cannot read the header. Without a result, DMARC fails.
 		r.Logger.WarnContext(ctx, "the DKIM check failed", "id", s.tx.id, "error", err)
@@ -89,7 +95,9 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		f.malformed = true
 		f.dmarc = message.Result{Result: check.PermError}
 	} else {
+		start = time.Now()
 		f.dmarc, f.policy = r.Checker.DMARC(ctx, from, s.tx.spf, f.dkim)
+		r.Metrics.Check("dmarc", start, f.dmarc.Result)
 	}
 
 	e.FromDomain = from
@@ -156,6 +164,21 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	return nil
 }
 
+// dkimResults returns the result of each signature for the metrics.
+func dkimResults(signatures []message.Result, err error) []string {
+	if err != nil {
+		return []string{check.PermError}
+	}
+	if len(signatures) == 0 {
+		return []string{check.None}
+	}
+	results := make([]string, 0, len(signatures))
+	for _, s := range signatures {
+		results = append(results, s.Result)
+	}
+	return results
+}
+
 // findings is what the checks say about a message.
 type findings struct {
 	malformed bool
@@ -170,43 +193,53 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 	cfg := r.Config.Filter
 	var reasons []string
 
+	tag := func(filter, reason string) {
+		reasons = append(reasons, reason)
+		r.Metrics.Filter(filter, "tag")
+	}
 	// refuse is true if the message must be refused. Otherwise it tags the
 	// message, unless the filter is off.
-	refuse := func(action config.Action, reason string) bool {
-		if action == config.Off {
-			return false
+	refuse := func(filter string, action config.Action, reason string) bool {
+		switch action {
+		case config.Reject:
+			reasons = append(reasons, reason)
+			return true
+		case config.Tag:
+			tag(filter, reason)
 		}
-		reasons = append(reasons, reason)
-		return action == config.Reject
+		return false
 	}
 
-	if f.malformed && refuse(cfg.Malformed, "malformed") {
-		return reasons, smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 6, 0}, Message: "The header is not valid, it must have one From field with an address"}
+	if f.malformed && refuse("malformed", cfg.Malformed, "malformed") {
+		return reasons, r.refusal("malformed", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 6, 0}, Message: "The header is not valid, it must have one From field with an address"})
 	}
 
 	if cfg.DMARC == config.Reject && f.dmarc.Result == check.TempError && f.policy == check.PolicyReject {
-		return reasons, smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "A lookup for the SPF or DKIM check of " + f.dmarc.Domain + " failed"}
+		return reasons, r.refusal("dmarc", smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "A lookup for the SPF or DKIM check of " + f.dmarc.Domain + " failed"})
 	}
 	if f.dmarc.Result == check.Fail && f.policy != check.PolicyNone {
 		action := cfg.DMARC
 		if action == config.Reject && f.policy != check.PolicyReject {
 			action = config.Tag
 		}
-		if refuse(action, "dmarc=fail") {
-			return reasons, smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "The DMARC policy of " + f.dmarc.Domain + " refuses this message"}
+		if refuse("dmarc", action, "dmarc=fail") {
+			return reasons, r.refusal("dmarc", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "The DMARC policy of " + f.dmarc.Domain + " refuses this message"})
 		}
 	}
 
 	// A forwarder breaks SPF. If DMARC passes, the DKIM signature shows that
 	// the message is good. The action Reject applied at RCPT TO.
 	if s.tx.spf.Result == check.Fail && f.dmarc.Result != check.Pass && cfg.SPF == config.Tag {
-		reasons = append(reasons, "spf=fail")
+		tag("spf", "spf=fail")
+	}
+	if len(s.rbl) > 0 {
+		r.Metrics.Filter("rbl", "tag")
 	}
 	for _, zone := range s.rbl {
 		reasons = append(reasons, "rbl="+zone)
 	}
 	if s.clientName == "" && cfg.NoReverseDNS == config.Tag {
-		reasons = append(reasons, "no-reverse-dns")
+		tag("no_reverse_dns", "no-reverse-dns")
 	}
 
 	for _, rule := range cfg.HeaderRules {
@@ -214,8 +247,8 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 			if !field.Is(rule.Header) || !rule.Pattern.MatchString(field.Value()) {
 				continue
 			}
-			if refuse(rule.Action, "header="+rule.Header) {
-				return reasons, smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "The content of the message is blocked here"}
+			if refuse("header_rules", rule.Action, "header="+rule.Header) {
+				return reasons, r.refusal("header_rules", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "The content of the message is blocked here"})
 			}
 			break
 		}
@@ -232,6 +265,7 @@ func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spoo
 		return nil
 	}
 
+	start := time.Now()
 	res, err := r.Rspamd.Scan(ctx, rspamd.Message{
 		ID:         s.tx.id,
 		ClientIP:   s.ip,
@@ -242,6 +276,7 @@ func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spoo
 		Body:       msg.reader(),
 		Size:       msg.size,
 	})
+	r.Metrics.Check("rspamd", start, rspamdResult(res.Action, err))
 	if ctx.Err() != nil {
 		return fmt.Errorf("the scan of the message stopped: %w", ctx.Err())
 	}
@@ -256,7 +291,27 @@ func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spoo
 	if spam {
 		e.Reasons = append(e.Reasons, "rspamd")
 	}
+	var refusal smtpd.Error
+	if errors.As(err, &refusal) {
+		return r.refusal("rspamd", refusal)
+	}
+	if spam {
+		r.Metrics.Filter("rspamd", "tag")
+	}
 	return err
+}
+
+// rspamdResult returns the action for the metrics. It is a fixed set, so that
+// the reply of a server cannot make new series.
+func rspamdResult(action string, err error) string {
+	if err != nil {
+		return "error"
+	}
+	switch action {
+	case rspamd.NoAction, rspamd.Greylist, rspamd.AddHeader, rspamd.RewriteSubject, rspamd.SoftReject, rspamd.Reject, rspamd.Quarantine, rspamd.Discard:
+		return action
+	}
+	return "other"
 }
 
 // judgeRspamd reports whether the action of rspamd marks spam. The error is
@@ -284,6 +339,21 @@ type spool struct {
 	file *os.File
 	size int64
 	sum  string
+}
+
+// Ready returns an error if the relay cannot store a message. It does not ask
+// the upstream: a client already gets a temporary error if the upstream is not
+// there, and each check costs the upstream a connection.
+func (r *Relay) Ready() error {
+	spool, err := newSpool(r.Config.SpoolDir)
+	if err != nil {
+		return err
+	}
+	defer spool.close()
+	if err := spool.fill(strings.NewReader("ready")); err != nil {
+		return fmt.Errorf("write a spool file, has the disk of spool_dir free space: %w", err)
+	}
+	return nil
 }
 
 func newSpool(dir string) (*spool, error) {

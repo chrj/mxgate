@@ -16,8 +16,10 @@ import (
 	"unicode/utf8"
 )
 
-// The actions of rspamd that the relay makes decisions on.
+// The actions of rspamd.
 const (
+	NoAction       = "no action"
+	Greylist       = "greylist"
 	Reject         = "reject"
 	SoftReject     = "soft reject"
 	AddHeader      = "add header"
