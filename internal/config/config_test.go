@@ -127,8 +127,10 @@ func TestRoutePatterns(t *testing.T) {
 		"*-list@example.net", "alice+*@example.net", "alice+vip@example.net", "abuse@*",
 		"x*@tie.example", "*x@tie.example", "a*a*a@stars.example",
 		"a@short.example", "a*@short.example",
+		"bounce-[0-9][0-9][0-9]-[0-9][0-9]@bounce.example", "bounce-[0-9]*@bounce.example", "bounce-*@bounce.example",
+		"bounce-123-*@bounce.example", "bounce-123-01@bounce.example", "[^A-Z]@code.example", "u??@code.example",
 	} {
-		c.Routes[pattern] = Route{Maildir: pattern}
+		c.Routes[strings.ToLower(pattern)] = Route{Maildir: pattern}
 	}
 	for rcpt, want := range map[string]string{
 		"bob@example.net":             "*@example.net",
@@ -151,14 +153,28 @@ func TestRoutePatterns(t *testing.T) {
 		"abuse@example.net":           "abuse@*",
 		"abuse+x@sub.example.net":     "abuse@*",
 		"a@short.example":             "a@short.example",
-		"xx@tie.example":              "*x@tie.example",
+		"xx@tie.example":              "x*@tie.example",
+		"a/b@example.net":             "*@example.net",
 		"aaa@stars.example":           "a*a*a@stars.example",
 		"abaca@stars.example":         "a*a*a@stars.example",
 		"aa@stars.example":            "",
 		"carol@example.org":           "",
+
+		"bounce-543-21@bounce.example":   "bounce-[0-9][0-9][0-9]-[0-9][0-9]@bounce.example",
+		"Bounce-543-21+x@bounce.example": "bounce-[0-9][0-9][0-9]-[0-9][0-9]@bounce.example",
+		"bounce-543-210@bounce.example":  "bounce-[0-9]*@bounce.example",
+		"bounce-x43-21@bounce.example":   "bounce-*@bounce.example",
+		"xbounce-543-21@bounce.example":  "",
+		"bounce-543-21@bouncexexample":   "",
+		"bounce-123-02@bounce.example":   "bounce-123-*@bounce.example",
+		"bounce-123-01@bounce.example":   "bounce-123-01@bounce.example",
+		"7@code.example":                 "[^a-z]@code.example",
+		"x@code.example":                 "",
+		"u12@code.example":               "u??@code.example",
+		"u123@code.example":              "",
 	} {
 		for range 20 { // The order of a map changes.
-			if got, ok := c.Route(rcpt); got.Maildir != want || ok != (want != "") {
+			if got, ok := c.Route(rcpt); strings.ToLower(got.Maildir) != want || ok != (want != "") {
 				t.Errorf("%s: got %q, %t, want %q", rcpt, got.Maildir, ok, want)
 				break
 			}
@@ -207,6 +223,10 @@ func TestParseRefuses(t *testing.T) {
 		"route two times":      {minimal + "[routes]\n'a@example.com' = { maildir = '/m' }\n'A@example.com' = { maildir = '/n' }", "two times"},
 		"pattern, no domain":   {minimal + "[routes]\n'*' = { maildir = '/m' }", "whole address"},
 		"pattern of others":    {minimal + "[routes]\n'*@*.example.com' = { maildir = '/m' }", "*@*.example.com"},
+		"open bracket":         {minimal + "[routes]\n'u[0-9@example.com' = { maildir = '/m' }", "bracket"},
+		"empty brackets":       {minimal + "[routes]\n'u[]@example.com' = { maildir = '/m' }", "bracket"},
+		"bad range":            {minimal + "[routes]\n'u[0-]@example.com' = { maildir = '/m' }", "bracket"},
+		"at sign in brackets":  {minimal + "[routes]\n'u[x@e]example.com' = { maildir = '/m' }", "bracket"},
 		"empty route":          {minimal + "[routes]\n'a@example.com' = {}", "exactly one"},
 		"two destinations":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', forward = 'a@example.org' }", "exactly one"},
 		"unknown route key":    {minimal + "[routes]\n'a@example.com' = { mailbox = '/m' }", "mailbox"},

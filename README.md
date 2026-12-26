@@ -194,17 +194,22 @@ A mailbox goes to the upstream if it has no route. Each route has exactly one de
 
 #### Patterns
 
-A `*` in the address stands for any number of characters, also for none:
+An address can be a pattern with the syntax of file names in a shell. It always matches the whole address, and the case has no effect. The relay uses [`path.Match`](https://pkg.go.dev/path#Match) of Go:
+
+- `*` stands for any number of characters, also for none. It also matches a `/`, which it does not in `path.Match`.
+- `?` stands for one character.
+- `[0-9]` stands for one of the characters in the brackets, and `[^0-9]` for one that is not there. There is no count, so write the brackets again for each character.
 
 | Address | Matches |
 |---|---|
 | `*@example.net` | Each mailbox of `example.net` |
 | `ticket-*@example.com` | `ticket-1@example.com`, `ticket-new@example.com` |
+| `bounce-[0-9][0-9][0-9]@example.com` | `bounce-123@example.com`, but not `bounce-1234@example.com` |
 | `*@*.example.com` | Each mailbox of each subdomain in `domains`, but not of `example.com` itself |
 | `abuse@*` | `abuse` at each domain in `domains` |
 
-- If more than one route matches, the one with the most characters before the `@` wins. A `*` does not count. `alice@example.com` and `abuse@*` thus win over `*@example.com`.
-- If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the first one in ASCII order.
+- If more than one route matches, the one with the most characters before the `@` wins. `*`, `?` and brackets do not count. `alice@example.com` and `abuse@*` thus win over `*@example.com`.
+- If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the last one in ASCII order.
 - A pattern never adds a domain. The relay takes mail only for `domains`.
 - If a domain has a list in [`mailboxes`](#mailboxes), a route also makes the mailboxes that it names exist, such as `alice` or `ticket-*`. `*@example.com` names no mailbox, so the relay still refuses each mailbox that is not in the list.
 

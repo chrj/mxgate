@@ -217,7 +217,7 @@ func TestRouteAndMailboxes(t *testing.T) {
 	dir := t.TempDir()
 	route := func(name string) config.Route { return config.Route{Maildir: filepath.Join(dir, name)} }
 	o := routes(map[string]config.Route{
-		"alice@example.com": route("alice"), "ticket-*@example.com": route("tickets"), "*@example.com": route("rest"),
+		"alice@example.com": route("alice"), "ticket-[0-9]*@example.com": route("tickets"), "*@example.com": route("rest"),
 		"*@open.example": route("open"),
 	})
 	base := o.config
@@ -235,6 +235,7 @@ func TestRouteAndMailboxes(t *testing.T) {
 		{"alice@example.com", 250, "alice"},
 		{"Alice+news@example.com", 250, "alice"},
 		{"ticket-7@example.com", 250, "tickets"},
+		{"ticket-x@example.com", 550, "tickets"},
 		{"bob@example.com", 250, "rest"},
 		{"carol@example.com", 550, "rest"},
 		{"carol@open.example", 250, "open"},

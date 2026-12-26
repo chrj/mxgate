@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -52,7 +53,7 @@ type Config struct {
 	// The upstream decides for a domain without an entry.
 	Mailboxes map[string][]string `toml:"mailboxes"`
 	// Routes holds the destination of each mailbox that does not go to the
-	// upstream, by address. A star in an address stands for any characters.
+	// upstream, by address. An address can be a pattern of path.Match.
 	Routes          map[string]Route `toml:"routes"`
 	SpoolDir        string           `toml:"spool_dir"`
 	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
@@ -156,7 +157,7 @@ func (c *Config) Route(rcpt string) (Route, bool) {
 // mailbox of a domain, such as *@example.com, names none of them.
 func (c *Config) RouteNames(rcpt string) bool {
 	local, _ := splitAddress(c.findRoute(rcpt))
-	return strings.Trim(local, "*") != ""
+	return strings.Trim(local, "*?") != ""
 }
 
 // findRoute returns the address of the most specific route that matches rcpt,
@@ -180,26 +181,17 @@ func matchesMailbox(pattern, rcpt string) bool {
 	return matches(patternDomain, domain) && (matches(patternLocal, local) || matches(patternLocal, base))
 }
 
-// matches reports whether pattern matches the whole of s. A star stands for any
-// number of characters, also for none.
+// matches reports whether the pattern matches the whole of s. The pattern has
+// the syntax of path.Match. For path.Match, a star does not match a slash. An
+// address can hold a slash, so matches hides it.
 func matches(pattern, s string) bool {
-	first, rest, star := strings.Cut(pattern, "*")
-	if !star {
-		return pattern == s
-	}
-	s, ok := strings.CutPrefix(s, first)
-	if !ok {
-		return false
-	}
-	parts := strings.Split(rest, "*")
-	last := parts[len(parts)-1]
-	for _, part := range parts[:len(parts)-1] {
-		if _, s, ok = strings.Cut(s, part); !ok {
-			return false
-		}
-	}
-	return strings.HasSuffix(s, last)
+	hide := func(s string) string { return strings.ReplaceAll(s, "/", "\x00") }
+	ok, err := path.Match(hide(pattern), hide(s))
+	return ok && err == nil // validateRoute refuses a bad pattern
 }
+
+// wildcard matches each part of a pattern that does not stand for itself.
+var wildcard = regexp.MustCompile(`[*?]|\[(\\.|[^\]\\])+\]|\\.`)
 
 // moreSpecific reports whether the pattern a wins over b. The part before the at
 // sign decides first, so that abuse@* wins over *@example.com. The order of the
@@ -211,12 +203,12 @@ func moreSpecific(a, b string) bool {
 		cmp.Compare(fixed(aLocal), fixed(bLocal)),
 		cmp.Compare(fixed(aDomain), fixed(bDomain)),
 		cmp.Compare(strings.Count(b, "*"), strings.Count(a, "*")),
-		cmp.Compare(b, a),
+		cmp.Compare(a, b),
 	) > 0
 }
 
-// fixed returns the number of bytes of pattern that are not a star.
-func fixed(pattern string) int { return len(pattern) - strings.Count(pattern, "*") }
+// fixed returns the number of bytes of pattern that stand for themselves.
+func fixed(pattern string) int { return len(wildcard.ReplaceAllString(pattern, "")) }
 
 // splitAddress returns the part of addr before the last at sign and the part
 // after it.
@@ -536,7 +528,13 @@ func (c *Config) validate() error {
 
 func (c *Config) validateRoute(addr string, r Route) error {
 	matchesDomain := func(domain string) bool { return matches(domainOf(addr), domain) }
-	if !isAddress(addr) || !slices.ContainsFunc(c.Domains, matchesDomain) {
+	local, domain := splitAddress(addr)
+	for _, pattern := range []string{local, domain} {
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("close each bracket, and put only characters or ranges such as 0-9 between them: %w", err)
+		}
+	}
+	if !isAddress(wildcard.ReplaceAllString(addr, "x")) || !slices.ContainsFunc(c.Domains, matchesDomain) {
 		return errors.New("write a whole address, such as alice@example.com or *@example.com, with a domain that is in domains")
 	}
 
