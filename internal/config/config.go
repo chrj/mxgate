@@ -225,7 +225,6 @@ func defaults() *Config {
 		Audit:           Audit{File: "-", Format: "json"},
 		TLS:             TLS{MinVersion: "1.2"},
 		Upstream: Upstream{
-			Addresses:      []string{"smtp.google.com:25"},
 			RequireTLS:     true,
 			ConnectTimeout: Duration(15 * time.Second),
 			CommandTimeout: Duration(time.Minute),
@@ -347,7 +346,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("tls.min_version is %q, use 1.2 or 1.3", c.TLS.MinVersion)
 	}
 	if len(c.Upstream.Addresses) == 0 {
-		return errors.New("upstream.addresses must hold at least one address, for example smtp.google.com:25")
+		return errors.New("upstream.addresses must hold at least one address, for example mail.example.com:25")
 	}
 	for _, u := range c.Upstream.Addresses {
 		if !isHostPort(u) {

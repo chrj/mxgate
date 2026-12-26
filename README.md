@@ -98,13 +98,14 @@ The default configuration rejects only mail that fails DMARC with `p=reject`. Th
 
 ## Configuration
 
-The configuration is one [TOML](https://toml.io) file. The default path is `/etc/mxgate/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
+The configuration is one [TOML](https://toml.io) file. The default path is `/etc/mxgate/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname`, `domains` and `upstream.addresses` are required. A duration is a string, such as `"30s"` or `"5m"`.
 
 `limits.max_hops` in this table is the key `max_hops` under `[limits]`. Put the keys without a dot, such as `hostname`, before the first table:
 
 ```toml
 hostname = "mx.example.com"
 domains = ["example.com"]
+upstream.addresses = ["mail.example.com:25"]
 
 [limits]
 max_hops = 50
@@ -126,7 +127,7 @@ max_hops = 50
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
-| `upstream.addresses` | `["smtp.google.com:25"]` | Servers of Google. The relay tries them in order. |
+| `upstream.addresses` | | Mail servers that get the messages, as `host:port`. The relay tries them in order. |
 | `upstream.require_tls` | `true` | Refuse an upstream without STARTTLS. The relay always validates the certificate if there is one. |
 | `upstream.connect_timeout` | `15s` | Time for a connection. |
 | `upstream.command_timeout` | `1m` | Time for each command. |

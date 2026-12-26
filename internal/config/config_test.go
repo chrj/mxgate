@@ -8,9 +8,13 @@ import (
 	"time"
 )
 
-const minimal = `
+const noUpstream = `
 hostname = "mx.example.com"
 domains = ["Example.com"]
+`
+
+const minimal = noUpstream + `
+upstream.addresses = ["mail.example.com:25"]
 `
 
 func TestParseDefaults(t *testing.T) {
@@ -18,7 +22,7 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":25" || c.Upstream.Addresses[0] != "smtp.google.com:25" || c.Limits.MaxMessageBytes != 52428800 {
+	if c.Listen != ":25" || c.Limits.MaxMessageBytes != 52428800 {
 		t.Errorf("wrong defaults: %+v", c)
 	}
 	if c.Filter.Rspamd.Action != "off" || c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Upstream.RequireTLS {
@@ -30,7 +34,7 @@ func TestParseDefaults(t *testing.T) {
 }
 
 func TestParseReadsEachKindOfValue(t *testing.T) {
-	c, err := Parse(strings.NewReader(minimal + `
+	c, err := Parse(strings.NewReader(noUpstream + `
 [log]
 level = "WARN"
 [upstream]
@@ -103,7 +107,8 @@ func TestParseRefuses(t *testing.T) {
 		"duration as number":   {minimal + "[dns]\ntimeout = 5", "missing unit"},
 		"bad network":          {minimal + "[filter]\nblocked_networks = ['192.0.2.0']", "192.0.2.0"},
 		"bad action":           {minimal + "[filter]\nspf = 'refuse'", "filter.spf"},
-		"bad upstream":         {minimal + "[upstream]\naddresses = ['smtp.google.com']", "host:port"},
+		"bad upstream":         {noUpstream + "[upstream]\naddresses = ['mail.example.com']", "host:port"},
+		"no upstream":          {noUpstream, "upstream.addresses"},
 		"bad pattern":          {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = '('\naction = 'tag'", "missing closing"},
 		"no rule action":       {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'", "header_rules[0].action"},
 		"bad rspamd action":    {minimal + "[filter.rspamd]\naction = 'on'", "filter.rspamd.action"},
