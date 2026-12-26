@@ -1,4 +1,4 @@
-BINARY_NAME=google-workspace-relay
+BINARY_NAME=mxgate
 
 .PHONY: build test lint
 

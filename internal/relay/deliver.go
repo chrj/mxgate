@@ -13,11 +13,11 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/message"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/message"
+	"github.com/chrj/mxgate/internal/rspamd"
 )
 
 const (

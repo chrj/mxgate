@@ -23,12 +23,12 @@ import (
 	"github.com/chrj/smtpd/v2/smtptest"
 	"github.com/emersion/go-msgauth/dkim"
 
-	"github.com/chrj/google-workspace-relay/internal/audit"
-	"github.com/chrj/google-workspace-relay/internal/check"
-	"github.com/chrj/google-workspace-relay/internal/config"
-	"github.com/chrj/google-workspace-relay/internal/dnstest"
-	"github.com/chrj/google-workspace-relay/internal/rspamd"
-	"github.com/chrj/google-workspace-relay/internal/upstream"
+	"github.com/chrj/mxgate/internal/audit"
+	"github.com/chrj/mxgate/internal/check"
+	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/dnstest"
+	"github.com/chrj/mxgate/internal/rspamd"
+	"github.com/chrj/mxgate/internal/upstream"
 )
 
 const good = "From: a@example.net\r\nMessage-ID: <1@example.net>\r\nSubject: hello\r\n\r\n.dot line\r\nbody\r\n"
@@ -178,7 +178,7 @@ func TestRelaysAGoodMessage(t *testing.T) {
 	for _, want := range []string{
 		"(out.example.net [192.0.2.7])\r\n\tby mx.example.com with UTF8SMTPS id ",
 		"for <user@example.com>;",
-		"X-Workspace-Relay-Verdict: clean\r\n",
+		"X-MXGate-Verdict: clean\r\n",
 		"spf=pass smtp.mailfrom=example.net;",
 		"Received-SPF: pass client-ip=192.0.2.7;",
 	} {
@@ -380,7 +380,7 @@ func TestFilters(t *testing.T) {
 				}
 				return
 			}
-			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-Workspace-Relay-Verdict: "+tt.verdict+"\r\n") {
+			if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "X-MXGate-Verdict: "+tt.verdict+"\r\n") {
 				t.Errorf("want one message with the verdict %q, got %d:\n%+v", tt.verdict, len(msgs), msgs)
 			}
 		})

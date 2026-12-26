@@ -1,10 +1,10 @@
-# google-workspace-relay
+# mxgate
 
 An MX server that stands in front of Google Workspace. It filters the incoming mail of your domains, writes an audit log, and relays the rest to Google.
 
 ```mermaid
 flowchart LR
-    sender["Sender"] -->|"port 25"| relay["google-workspace-relay"]
+    sender["Sender"] -->|"port 25"| relay["mxgate"]
     relay -->|"STARTTLS"| google["smtp.google.com"]
     google --> gmail["Gmail"]
     relay --> audit["Audit log"]
@@ -28,7 +28,7 @@ The relay does not change the fields and the body that a DKIM signature covers. 
 | `Received` | Holds the address of the sender. Gmail reads it and does its SPF check on that address. |
 | `Authentication-Results` | The results of the reverse DNS, SPF, DKIM and DMARC checks. |
 | `Received-SPF` | The SPF result with its inputs. |
-| `X-Workspace-Relay-Verdict` | `clean`, or `spam` with the reasons. Gmail can match this field. |
+| `X-MXGate-Verdict` | `clean`, or `spam` with the reasons. Gmail can match this field. |
 
 The relay removes incoming fields that start with its own prefix. It also removes an `Authentication-Results` field that carries its own name. A sender can thus not forge them.
 
@@ -48,30 +48,30 @@ The relay removes incoming fields that start with its own prefix. It also remove
 1. Build the binary and install it.
 
    ```sh
-   go install github.com/chrj/google-workspace-relay/cmd/google-workspace-relay@latest
-   sudo install "$(go env GOPATH)/bin/google-workspace-relay" /usr/local/bin/
+   go install github.com/chrj/mxgate/cmd/mxgate@latest
+   sudo install "$(go env GOPATH)/bin/mxgate" /usr/local/bin/
    ```
 
-2. Copy `config.example.toml` to `/etc/google-workspace-relay/config.toml`. Set `hostname`, `greeting` and `domains`.
-3. Copy `deploy/google-workspace-relay.service` to `/etc/systemd/system/`. Set the two certificate paths.
-4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/google-workspace-relay`.
+2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting` and `domains`.
+3. Copy `deploy/mxgate.service` to `/etc/systemd/system/`. Set the two certificate paths.
+4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/mxgate`.
 5. Start the relay.
 
    ```sh
    sudo systemctl daemon-reload
-   sudo systemctl enable --now google-workspace-relay
+   sudo systemctl enable --now mxgate
    ```
 
 6. Make sure that the host can reach Google. Do this while the service runs, because systemd gives the certificate only to a running service.
 
    ```sh
-   sudo google-workspace-relay -check
+   sudo mxgate -check
    ```
 
 The relay reads the certificate at the start. Restart it after each renewal. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
 
 ```sh
-systemctl restart google-workspace-relay
+systemctl restart mxgate
 ```
 
 ## Move your mail to the relay
@@ -82,7 +82,7 @@ Do these steps in this order. Mail continues to arrive during the move.
 2. Add the public IP addresses of the relay, IPv4 and IPv6.
 3. Select **Automatically detect external IP**.
 4. Select **Require TLS for connections from the email gateways listed above**.
-5. Under **Message tagging**, enter `^X-Workspace-Relay-Verdict: spam` as the regular expression. Gmail then puts tagged messages in the spam folder.
+5. Under **Message tagging**, enter `^X-MXGate-Verdict: spam` as the regular expression. Gmail then puts tagged messages in the spam folder.
 6. Do not select **Reject all mail not from gateway IPs** yet.
 7. Wait for the change. Google says that it can take 24 hours.
 8. If the domain has an MTA-STS policy, add the name of the relay to it.
@@ -98,7 +98,7 @@ The default configuration rejects only mail that fails DMARC with `p=reject`. Th
 
 ## Configuration
 
-The configuration is one [TOML](https://toml.io) file. The default path is `/etc/google-workspace-relay/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
+The configuration is one [TOML](https://toml.io) file. The default path is `/etc/mxgate/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname` and `domains` are required. A duration is a string, such as `"30s"` or `"5m"`.
 
 `limits.max_hops` in this table is the key `max_hops` under `[limits]`. Put the keys without a dot, such as `hostname`, before the first table:
 
@@ -144,7 +144,7 @@ max_hops = 50
 | `limits.data_timeout` | `10m` | Time for the sender to send a message. |
 | `rate_limit.enabled` | `true` | Limit the connections of each IPv4 address and each IPv6 /64. |
 | `rate_limit.per_second`, `rate_limit.burst` | `1`, `20` | Connections each second, and the size of a burst. |
-| `headers.prefix` | `X-Workspace-Relay-` | Start of the names of the fields of the relay. |
+| `headers.prefix` | `X-MXGate-` | Start of the names of the fields of the relay. |
 | `headers.authentication_results`, `headers.received_spf`, `headers.verdict` | `true` | Add the field. The relay always adds `Received`. |
 | `filter.*` | | See [Filters](#filters). |
 
@@ -208,7 +208,7 @@ If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM
 | `soft reject` | Relay | Temporary error |
 | `no action`, `greylist` and each other action | Relay | Relay |
 
-If rspamd does not answer, the message passes without the scan, and the relay writes a warning to the log. `google-workspace-relay -check` also makes sure that rspamd answers.
+If rspamd does not answer, the message passes without the scan, and the relay writes a warning to the log. `mxgate -check` also makes sure that rspamd answers.
 
 rspamd refuses a request with large headers. The relay therefore gives it only the first 100 recipients of a message.
 

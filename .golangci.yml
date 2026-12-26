@@ -24,4 +24,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/chrj/google-workspace-relay
+        - github.com/chrj/mxgate

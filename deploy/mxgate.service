@@ -1,11 +1,11 @@
 [Unit]
 Description=Mail relay in front of Google Workspace
-Documentation=https://github.com/chrj/google-workspace-relay
+Documentation=https://github.com/chrj/mxgate
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/google-workspace-relay -config /etc/google-workspace-relay/config.toml
+ExecStart=/usr/local/bin/mxgate -config /etc/mxgate/config.toml
 Restart=on-failure
 RestartSec=5
 # Keep this longer than shutdown_timeout.
@@ -17,9 +17,9 @@ LoadCredential=cert.pem:/etc/letsencrypt/live/mx.example.com/fullchain.pem
 LoadCredential=key.pem:/etc/letsencrypt/live/mx.example.com/privkey.pem
 
 DynamicUser=yes
-StateDirectory=google-workspace-relay
+StateDirectory=mxgate
 StateDirectoryMode=0700
-LogsDirectory=google-workspace-relay
+LogsDirectory=mxgate
 LogsDirectoryMode=0700
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

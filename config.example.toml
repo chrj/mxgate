@@ -6,7 +6,7 @@ hostname = "mx.example.com"
 greeting = "mx.example.com ESMTP ready."
 # The relay takes mail for these domains only. A subdomain needs its own entry.
 domains = ["example.com"]
-spool_dir = "/var/lib/google-workspace-relay"
+spool_dir = "/var/lib/mxgate"
 shutdown_timeout = "30s"
 
 [log]
@@ -14,13 +14,13 @@ level = "INFO"  # DEBUG, INFO, WARN or ERROR
 format = "text" # text or json
 
 [audit]
-file = "/var/log/google-workspace-relay/audit.jsonl" # "-" is the standard output
-format = "json"                                      # text or json
+file = "/var/log/mxgate/audit.jsonl" # "-" is the standard output
+format = "json"                  # text or json
 
 [tls]
 # The systemd unit gives the certificate to the relay at these paths.
-cert_file = "/run/credentials/google-workspace-relay.service/cert.pem"
-key_file = "/run/credentials/google-workspace-relay.service/key.pem"
+cert_file = "/run/credentials/mxgate.service/cert.pem"
+key_file = "/run/credentials/mxgate.service/key.pem"
 min_version = "1.2" # 1.2 or 1.3
 require = false     # true refuses a sender that does not use STARTTLS
 
@@ -54,7 +54,7 @@ per_second = 1
 burst = 20
 
 [headers]
-prefix = "X-Workspace-Relay-"
+prefix = "X-MXGate-"
 authentication_results = true
 received_spf = true
 verdict = true

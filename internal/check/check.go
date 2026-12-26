@@ -16,7 +16,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/chrj/google-workspace-relay/internal/message"
+	"github.com/chrj/mxgate/internal/message"
 )
 
 // The results of RFC 8601 that the relay makes decisions on.

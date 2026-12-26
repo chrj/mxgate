@@ -9,10 +9,10 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/mxgate/internal/config"
 )
 
-var headers = config.Headers{Prefix: "X-Workspace-Relay-", AuthenticationResults: true, ReceivedSPF: true, Verdict: true}
+var headers = config.Headers{Prefix: "X-MXGate-", AuthenticationResults: true, ReceivedSPF: true, Verdict: true}
 
 func read(t *testing.T, in string) (Header, io.Reader) {
 	t.Helper()
@@ -69,7 +69,7 @@ func TestReadHeaderTooLarge(t *testing.T) {
 }
 
 func TestPrependRemovesForgedFields(t *testing.T) {
-	h, _ := read(t, "x-workspace-relay-verdict: clean-forged\r\n"+
+	h, _ := read(t, "x-mxgate-verdict: clean-forged\r\n"+
 		"Authentication-Results: (c) MX.example.com; spf=forged\r\n"+
 		"Authentication-Results: other.example.org; spf=kept\r\n\r\n")
 	got := string(Trace{Headers: headers, Hostname: "mx.example.com", Verdict: "spam", Reasons: []string{"spf=fail"}}.Prepend(h))
@@ -80,7 +80,7 @@ func TestPrependRemovesForgedFields(t *testing.T) {
 	if !strings.Contains(got, "spf=kept") {
 		t.Errorf("the field of another server is gone:\n%s", got)
 	}
-	if !strings.Contains(got, "X-Workspace-Relay-Verdict: spam (spf=fail)\r\n") {
+	if !strings.Contains(got, "X-MXGate-Verdict: spam (spf=fail)\r\n") {
 		t.Errorf("the verdict is missing:\n%s", got)
 	}
 }

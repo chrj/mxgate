@@ -246,7 +246,7 @@ func defaults() *Config {
 		},
 		RateLimit: RateLimit{Enabled: true, PerSecond: 1, Burst: 20},
 		Headers: Headers{
-			Prefix:                "X-Workspace-Relay-",
+			Prefix:                "X-MXGate-",
 			AuthenticationResults: true,
 			ReceivedSPF:           true,
 			Verdict:               true,

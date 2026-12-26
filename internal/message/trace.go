@@ -11,7 +11,7 @@ import (
 
 	"github.com/chrj/smtpd/v2"
 
-	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/mxgate/internal/config"
 )
 
 // Trace holds what the relay writes at the top of a message.

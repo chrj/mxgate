@@ -12,7 +12,7 @@ import (
 	"net/textproto"
 	"time"
 
-	"github.com/chrj/google-workspace-relay/internal/config"
+	"github.com/chrj/mxgate/internal/config"
 )
 
 // Dialer opens transactions with the first server that takes one.
