@@ -13,6 +13,7 @@ flowchart LR
 - Each filter can reject a message, tag it as spam, or be off.
 - Each mailbox can have its own destination: a Maildir, a program, another address, or another server.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
+- Health checks and metrics for Prometheus.
 - One static binary and one TOML file. There is no database and no queue.
 
 It uses [`chrj/smtpd`](https://github.com/chrj/smtpd) for the server and `net/smtp` for the connection to the upstream.
@@ -123,6 +124,7 @@ max_hops = 50
 | `log.format` | `text` | `text` or `json`. |
 | `audit.file` | `-` | Path of the audit log. `-` is the standard output. |
 | `audit.format` | `json` | `text` or `json`. |
+| `http.listen` | | `host:port` for the health checks and the metrics. Without it, the relay does not serve them. See [Monitoring](#monitoring). |
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
@@ -357,6 +359,56 @@ jq -c 'select(.action == "rejected") | {time, client_ip, sender, recipients, err
 ```
 
 The audit log holds no subject and no content. It does hold e-mail addresses and IP addresses, which are personal data in many countries.
+
+## Monitoring
+
+The relay can serve health checks and metrics over HTTP. This server is off by default:
+
+```toml
+[http]
+listen = "127.0.0.1:9090"
+```
+
+CAUTION: Do not open this port to the internet. The server has no TLS and no password, and the metrics hold the names of your servers and the paths of your Maildirs.
+
+| Path | Answer |
+|---|---|
+| `/livez` | `200` if the process answers. |
+| `/readyz` | `200` if the relay takes connections and can write to `spool_dir`. Otherwise `503` with the reason, for example during a stop. |
+| `/metrics` | The metrics for Prometheus. |
+
+`/readyz` does not ask the upstream. If the upstream is not reachable, the sender gets a temporary error and tries again later. Use the metrics to find this fault.
+
+| Metric | Labels | Description |
+|---|---|---|
+| `mxgate_upstream_duration_seconds` | `upstream`, `operation`, `outcome` | Histogram of the time of each operation with a destination. |
+| `mxgate_connections_total` | `result` | Connections: `accepted`, `rate_limited`, or `over_limit` for `limits.max_connections`. |
+| `mxgate_connections_open` | | Connections that are open now. |
+| `mxgate_recipients_total` | `action` | Recipients, by the action of the [audit log](#audit-log). |
+| `mxgate_messages_total` | `action` | Messages with at least one accepted recipient, by the action of the audit log. |
+| `mxgate_message_size_bytes` | | Histogram of the size of the messages. |
+| `mxgate_message_duration_seconds` | | Histogram of the time from the end of a message to its result. The sender waits for this time. |
+| `mxgate_filter_matches_total` | `filter`, `action` | Matches of a filter: `tag`, `reject`, or `defer` for a temporary error. `filter` is the key in the configuration. A filter before the message counts each recipient. |
+| `mxgate_check_duration_seconds` | `check` | Histogram of the time of each check: `reverse_dns`, `rbl`, `spf`, `dkim`, `dmarc` and `rspamd`. |
+| `mxgate_check_results_total` | `check`, `result` | Results of the checks. `dkim` counts each signature. |
+| `mxgate_audit_events_lost_total` | | Events that the relay did not write to the audit log. |
+| `mxgate_build_info` | `version` | Always 1. |
+
+The metrics of the Go runtime (`go_*`) and of the process (`process_*`) are there too.
+
+The labels of `mxgate_upstream_duration_seconds` have these values:
+
+- `upstream` is the server, `maildir:` with a path, or `command:` with a program. Only for `lookup`, it is the domain of a `forward`.
+- `operation` is `lookup` (the MX records of a `forward`), `connect` (with EHLO and STARTTLS), `mail`, `rcpt` or `message`. A Maildir and a program have only `message`.
+- `outcome` is `ok`, `rejected` for a permanent error, `deferred` for a temporary one, or `error` if there is no session or no answer.
+
+These expressions show the errors of each upstream, and the time in which it takes 95% of the messages:
+
+```promql
+sum by (upstream, operation, outcome) (rate(mxgate_upstream_duration_seconds_count{outcome!="ok"}[5m]))
+
+histogram_quantile(0.95, sum by (upstream, le) (rate(mxgate_upstream_duration_seconds_bucket{operation="message"}[5m])))
+```
 
 ## Limits
 
