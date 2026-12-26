@@ -56,6 +56,15 @@ type Header struct {
 	Rest []byte
 }
 
+// Len returns the number of bytes that ReadHeader read into h.
+func (h Header) Len() int64 {
+	n := len(h.Rest)
+	for _, f := range h.Fields {
+		n += len(f.Raw)
+	}
+	return int64(n)
+}
+
 // ReadHeader reads the header of a message, of maxBytes at most. The caller must write Rest before
 // the bytes that are left in the returned reader.
 func ReadHeader(r io.Reader, maxBytes int) (Header, io.Reader, error) {

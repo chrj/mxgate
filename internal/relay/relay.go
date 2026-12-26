@@ -63,7 +63,7 @@ type transaction struct {
 	rcpts   []string
 	// up is the transaction with the destination that the first recipient
 	// chose, and dest is the key of that destination.
-	up   route.Transaction
+	up   *route.Transaction
 	dest string
 	// broken is the error that ended the session with the destination early.
 	broken error
@@ -227,7 +227,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 		return clientError(s.tx.broken)
 	}
 
-	err := s.tx.up.Rcpt(dest.Recipient)
+	err := s.tx.up.Rcpt(dest)
 	if err == nil {
 		return nil
 	}
@@ -236,6 +236,9 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 		r.Logger.WarnContext(ctx, "the session with the destination broke", "id", s.tx.id, "error", err)
 		s.tx.broken = err
 		s.tx.up.Close()
+	} else if s.tx.up.Partial() && len(s.tx.rcpts) == 0 {
+		s.tx.up.Close()
+		s.tx.up = nil // the next recipient starts a new transaction
 	}
 	return clientError(err)
 }

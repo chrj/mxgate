@@ -70,9 +70,14 @@ func TestReturnPathHoldsNoLineBreak(t *testing.T) {
 func TestMaildir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "alice")
 	for range 2 { // The second message finds the directories.
-		if _, err := Maildir(dir).Deliver("a@example.net", "mx.example.com", strings.NewReader(msg)); err != nil {
+		s, err := Maildir(dir).Store("a@example.net", "mx.example.com", strings.NewReader(msg))
+		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := s.Show(); err != nil {
+			t.Fatal(err)
+		}
+		s.Discard() // After Show, this does nothing.
 	}
 
 	got := files(t, filepath.Join(dir, "new"))
@@ -91,10 +96,25 @@ func TestMaildir(t *testing.T) {
 	}
 }
 
+func TestMaildirDiscard(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Maildir(dir).Store("a@example.net", "mx.example.com", strings.NewReader(msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(files(t, filepath.Join(dir, "new"))); n != 0 {
+		t.Errorf("a mail program sees %d messages before Show, want 0", n)
+	}
+	s.Discard()
+	if n := len(files(t, filepath.Join(dir, "new"))) + len(files(t, filepath.Join(dir, "tmp"))); n != 0 {
+		t.Errorf("%d files stay, want 0", n)
+	}
+}
+
 func TestMaildirFaults(t *testing.T) {
 	t.Run("no parent", func(t *testing.T) {
 		m := Maildir(filepath.Join(t.TempDir(), "missing", "alice"))
-		if _, err := m.Deliver("a@example.net", "mx.example.com", strings.NewReader(msg)); code(t, err) != 451 {
+		if _, err := m.Store("a@example.net", "mx.example.com", strings.NewReader(msg)); code(t, err) != 451 {
 			t.Errorf("got %v, want 451", err)
 		}
 		if m.Check() == nil {
@@ -104,7 +124,7 @@ func TestMaildirFaults(t *testing.T) {
 	t.Run("message ends early", func(t *testing.T) {
 		dir := t.TempDir()
 		r := io.MultiReader(strings.NewReader(msg), iotest.ErrReader(errors.New("lost")))
-		if _, err := Maildir(dir).Deliver("a@example.net", "mx.example.com", r); code(t, err) != 451 {
+		if _, err := Maildir(dir).Store("a@example.net", "mx.example.com", r); code(t, err) != 451 {
 			t.Errorf("got %v, want 451", err)
 		}
 		if n := len(files(t, filepath.Join(dir, "new"))) + len(files(t, filepath.Join(dir, "tmp"))); n != 0 {
@@ -120,7 +140,7 @@ func TestMaildirFaults(t *testing.T) {
 			if m.Check() == nil {
 				t.Errorf("%s: Check found no fault", m)
 			}
-			if _, err := m.Deliver("a@example.net", "mx.example.com", strings.NewReader(msg)); code(t, err) != 451 {
+			if _, err := m.Store("a@example.net", "mx.example.com", strings.NewReader(msg)); code(t, err) != 451 {
 				t.Errorf("%s: got %v, want 451", m, err)
 			}
 		}

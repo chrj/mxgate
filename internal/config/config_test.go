@@ -91,6 +91,11 @@ func TestParseRoutes(t *testing.T) {
 [routes]
 "Alice@Example.com" = { maildir = "/mail/alice" }
 "bob@example.com" = { forward = "Bob@example.org", sender = "relay@example.com", require_tls = false }
+"grace@example.com" = { copy = [
+  { upstream = true },
+  { maildir = "/mail/grace/" },
+  { forward = "grace@bücher.example" },
+] }
 "erin@example.com" = { maildir = "/mail/erin/" }
 "*@example.com" = { maildir = "/mail/rest" }
 "frank@example.com" = { forward = "Frank@Bücher.example" }
@@ -108,6 +113,7 @@ func TestParseRoutes(t *testing.T) {
 		"bob+list@example.com":  {Command: []string{"/usr/bin/list", "-v"}},
 		"carol@example.com":     {SMTP: []string{"a.example:25", "b.example:25"}},
 		"dave@example.com":      {Maildir: "/mail/rest"},
+		"grace@example.com":     {Copy: []Route{{Upstream: true}, {Maildir: "/mail/grace"}, {Forward: "grace@xn--bcher-kva.example"}}},
 		"erin@example.com":      {Maildir: "/mail/erin"},
 		"frank@example.com":     {Forward: "Frank@xn--bcher-kva.example"},
 		"+alice@example.com":    {Maildir: "/mail/rest"},
@@ -231,6 +237,11 @@ func TestParseRefuses(t *testing.T) {
 		"at sign in brackets":  {minimal + "[routes]\n'u[x@e]example.com' = { maildir = '/m' }", "bracket"},
 		"empty route":          {minimal + "[routes]\n'a@example.com' = {}", "exactly one"},
 		"two destinations":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', forward = 'a@example.org' }", "exactly one"},
+		"empty copy":           {minimal + "[routes]\n'a@example.com' = { copy = [] }", "exactly one"},
+		"copy and maildir":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', copy = [{ upstream = true }] }", "exactly one"},
+		"bad route in a copy":  {minimal + "[routes]\n'a@example.com' = { copy = [{ upstream = true }, { maildir = 'm' }] }", "copy[1]: maildir"},
+		"copy in a copy":       {minimal + "[routes]\n'a@example.com' = { copy = [{ copy = [{ upstream = true }] }] }", "copy[0]"},
+		"unknown key in copy":  {minimal + "[routes]\n'a@example.com' = { copy = [{ mailbox = '/m' }] }", "mailbox"},
 		"unknown route key":    {minimal + "[routes]\n'a@example.com' = { mailbox = '/m' }", "mailbox"},
 		"relative maildir":     {minimal + "[routes]\n'a@example.com' = { maildir = 'm' }", "slash"},
 		"command by name":      {minimal + "[routes]\n'a@example.com' = { command = ['cat'] }", "slash"},

@@ -86,6 +86,9 @@ func TestSharedTransactions(t *testing.T) {
 		"c1@example.com": {Command: []string{"/bin/true"}},
 		"s1@example.com": {SMTP: []string{"a.example:25"}},
 		"s2@example.com": {SMTP: []string{"a.example:25"}},
+		"u1@example.com": {Upstream: true},
+		"b*@example.com": {Copy: []config.Route{{Upstream: true}, {Maildir: "/mail/all"}}},
+		"d*@example.com": {Copy: []config.Route{{Upstream: true}, {Forward: "x@example.org"}}},
 	})
 	tests := map[string]struct {
 		a, b string
@@ -98,6 +101,10 @@ func TestSharedTransactions(t *testing.T) {
 		"same domain":               {"f1@example.com", "f2@example.com", true},
 		"another sender":            {"f2@example.com", "f3@example.com", false},
 		"same servers":              {"s1@example.com", "s2@example.com", true},
+		"upstream by name":          {"u1@example.com", "y@example.com", true},
+		"copy with one server":      {"b1@example.com", "b2@example.com", true},
+		"copy and no copy":          {"b1@example.com", "y@example.com", false},
+		"copy with two servers":     {"d1@example.com", "d2@example.com", false},
 		"case of a program":         {"c1@example.com", "C1@example.com", true},
 		"two recipients, a program": {"c1@example.com", "c1+tag@example.com", false},
 	}
@@ -115,13 +122,14 @@ func TestProbeNamesTheRoute(t *testing.T) {
 		"good@example.com":    {Maildir: t.TempDir()},
 		"program@example.com": {Command: []string{"/missing/program"}},
 		"forward@example.com": {Forward: "x@nomail.example"},
+		"copy@example.com":    {Copy: []config.Route{{Upstream: true}, {Command: []string{"/missing/other"}}}},
 	})
 	r.Dialer.Config.Addresses = nil
 	err := r.Probe(context.Background())
 	if err == nil {
 		t.Fatal("got no error")
 	}
-	for _, want := range []string{`"program@example.com": find the program`, `"forward@example.com": 556`} {
+	for _, want := range []string{`"program@example.com": find the program`, `"forward@example.com": 556`, `"copy@example.com": find the program /missing/other`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("got %v, want a part %s", err, want)
 		}
