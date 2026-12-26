@@ -271,7 +271,7 @@ func TestMailboxes(t *testing.T) {
 }
 
 // The reply to a client that a filter refuses must not show which mailboxes
-// exist.
+// exist or are blocked.
 func TestFiltersHideTheMailboxes(t *testing.T) {
 	tests := map[string]struct {
 		config func(*config.Config)
@@ -301,17 +301,18 @@ func TestFiltersHideTheMailboxes(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, options{dns: tt.dns, config: func(c *config.Config) {
-				c.Mailboxes = map[string][]string{"example.com": {"alice"}}
+				c.Mailboxes = map[string][]string{"example.com": {"alice", "bob"}}
+				c.Filter.BlockedRecipients = []string{"bob@example.com"}
 				tt.config(c)
 			}})
-			for _, to := range []string{"alice@example.com", "carol@example.com"} {
+			for _, to := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
 				if got := w.send("a@example.net", to, good); got != tt.code {
 					t.Errorf("%s: got %d, want %d", to, got, tt.code)
 				}
 			}
 			e := w.events()
-			if len(e) != 2 || e[0].Error != e[1].Error {
-				t.Errorf("want the same reply for both mailboxes, got %+v", e)
+			if len(e) != 3 || e[0].Error != e[1].Error || e[0].Error != e[2].Error {
+				t.Errorf("want the same reply for each mailbox, got %+v", e)
 			}
 		})
 	}
