@@ -129,6 +129,8 @@ func TestReceivedSPFTakesNoTextOfTheClient(t *testing.T) {
 		"Unicode":               {"mål.example", "å@example.net", false, "envelope-from=\"?@example.net\";\r\n\thelo=\"m?l.example\";"},
 		"Unicode with SMTPUTF8": {"mål.example", "å@example.net", true, "envelope-from=\"å@example.net\";\r\n\thelo=\"mål.example\";"},
 		"long name":             {strings.Repeat("x", 2000), "a@example.net", false, "\thelo=\"" + strings.Repeat("x", 320) + "\";"},
+		// Each "å" has two octets, so the limit of 320 octets falls inside one.
+		"long Unicode name": {"a" + strings.Repeat("å", 200), "a@example.net", true, "\thelo=\"a" + strings.Repeat("å", 159) + "\";"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
