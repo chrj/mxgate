@@ -5,19 +5,23 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/chrj/smtpd/v2"
 	"github.com/emersion/go-msgauth/dkim"
 
 	"github.com/chrj/google-workspace-relay/internal/dnstest"
 	"github.com/chrj/google-workspace-relay/internal/message"
 )
 
-var client = netip.MustParseAddr("192.0.2.7")
+func peer(ip, helo string) smtpd.Peer {
+	return smtpd.Peer{Addr: &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000}, HeloName: helo}
+}
 
 func checker(r dnstest.Resolver) Checker {
 	return Checker{Resolver: r, Timeout: 5 * time.Second, MaxDKIMSignatures: 10}
@@ -53,23 +57,52 @@ func TestListed(t *testing.T) {
 	tests := map[string]struct {
 		ip, zone string
 		listed   bool
-		wantErr  bool
 	}{
-		"listed":         {"192.0.2.7", "listed.example", true, false},
-		"listed IPv6":    {"2001:db8::1", "listed.example", true, false},
-		"clean":          {"192.0.2.7", "clean.example", false, false},
-		"refused query":  {"192.0.2.7", "refused.example", false, true},
-		"parked domain":  {"192.0.2.7", "parked.example", false, false},
-		"broken service": {"192.0.2.7", "broken.example", false, true},
+		"listed":         {"192.0.2.7", "listed.example", true},
+		"listed IPv6":    {"2001:db8::1", "listed.example", true},
+		"clean":          {"192.0.2.7", "clean.example", false},
+		"refused query":  {"192.0.2.7", "refused.example", false},
+		"parked domain":  {"192.0.2.7", "parked.example", false},
+		"broken service": {"192.0.2.7", "broken.example", false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := c.Listed(context.Background(), netip.MustParseAddr(tt.ip), []string{tt.zone})
-			if slices.Contains(got, tt.zone) != tt.listed || (err != nil) != tt.wantErr {
-				t.Errorf("got %v, %v", got, err)
+			got := c.Listed(context.Background(), peer(tt.ip, ""), []string{tt.zone})
+			if slices.Contains(got, tt.zone) != tt.listed {
+				t.Errorf("got %v, want listed %t", got, tt.listed)
 			}
 		})
 	}
+}
+
+// One zone without an answer must not hide the listing in the next one.
+func TestListedAsksEveryZone(t *testing.T) {
+	r := &names{Resolver: dnstest.Resolver{
+		IP:     map[string][]string{"7.2.0.192.listed.example": {"127.0.0.2"}},
+		Broken: map[string]bool{"7.2.0.192.broken.example": true},
+	}}
+	c := Checker{Resolver: r, Timeout: 5 * time.Second}
+
+	got := c.Listed(context.Background(), peer("192.0.2.7", ""), []string{"broken.example", "listed.example"})
+	if !slices.Equal(got, []string{"listed.example"}) {
+		t.Errorf("got %v, want [listed.example]", got)
+	}
+	// Without the dot at the end, the resolver also tries the search domains
+	// of the host.
+	if want := []string{"7.2.0.192.broken.example.", "7.2.0.192.listed.example."}; !slices.Equal(r.hosts, want) {
+		t.Errorf("looked %v up, want %v", r.hosts, want)
+	}
+}
+
+// names records the host names that a check looks up.
+type names struct {
+	dnstest.Resolver
+	hosts []string
+}
+
+func (n *names) LookupHost(ctx context.Context, host string) ([]string, error) {
+	n.hosts = append(n.hosts, host)
+	return n.Resolver.LookupHost(ctx, host)
 }
 
 func TestSPF(t *testing.T) {
@@ -92,7 +125,7 @@ func TestSPF(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.sender, func(t *testing.T) {
-			got := c.SPF(context.Background(), client, tt.helo, tt.sender)
+			got := c.SPF(context.Background(), peer("192.0.2.7", tt.helo), tt.sender)
 			if got.Result != tt.result || got.Domain != tt.domain {
 				t.Errorf("got %+v, want %s for %s", got, tt.result, tt.domain)
 			}

@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -66,10 +65,6 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	e.Bytes = spool.size
 	e.SHA256 = spool.sum
 
-	if env.BodyType == smtpd.BodyBinaryMIME && !spool.lines {
-		return smtpd.Error{Code: 554, Enhanced: smtpd.EnhancedCode{5, 6, 1}, Message: "The next server takes no binary content, send the message with BODY=8BITMIME"}
-	}
-
 	header, body, err := message.ReadHeader(spool.reader(), r.Config.Limits.MaxHeaderBytes)
 	if errors.Is(err, message.ErrHeaderTooLarge) {
 		return smtpd.Error{Code: 552, Enhanced: smtpd.EnhancedCode{5, 3, 4}, Message: fmt.Sprintf("The message header has more than %d bytes", r.Config.Limits.MaxHeaderBytes)}
@@ -128,10 +123,8 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		Time:       time.Now(),
 		ClientIP:   s.ip,
 		ClientName: s.clientName,
-		Helo:       peer.HeloName,
-		Protocol:   string(peer.Protocol),
+		Peer:       peer,
 		SMTPUTF8:   env.SMTPUTF8,
-		TLS:        peer.TLS,
 		Sender:     s.tx.sender,
 		Recipients: s.tx.rcpts,
 		SPF:        s.tx.spf.Result,
@@ -221,10 +214,9 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 
 // spool holds one message on disk, because the relay reads it more than once.
 type spool struct {
-	file  *os.File
-	size  int64
-	sum   string
-	lines bool // the message holds only whole lines, so DATA can carry it
+	file *os.File
+	size int64
+	sum  string
 }
 
 func newSpool(dir string) (*spool, error) {
@@ -241,23 +233,16 @@ func newSpool(dir string) (*spool, error) {
 	return &spool{file: f}, nil
 }
 
-// fill stores the message with CRLF at the end of each line. The server gives
-// a message from DATA with LF only, and one from BDAT as it came. A DKIM
-// signature covers the form with CRLF.
+// fill stores the message as the client sent it. A DKIM signature covers that
+// form.
 func (s *spool) fill(r io.Reader) error {
 	hash := sha256.New()
-	var lines lineChecker
-	out := &crlfWriter{w: bufio.NewWriter(io.MultiWriter(s.file, hash))}
-	n, err := io.Copy(io.MultiWriter(out, &lines), r)
+	n, err := io.Copy(io.MultiWriter(s.file, hash), r)
 	if err != nil {
 		return fmt.Errorf("receive the message after %d bytes: %w", n, err)
 	}
-	if err := out.w.Flush(); err != nil {
-		return fmt.Errorf("write the spool file: %w", err)
-	}
-	s.size = out.size
+	s.size = n
 	s.sum = hex.EncodeToString(hash.Sum(nil))
-	s.lines = lines.ok()
 	return nil
 }
 
@@ -265,48 +250,3 @@ func (s *spool) fill(r io.Reader) error {
 func (s *spool) reader() io.Reader { return io.NewSectionReader(s.file, 0, s.size) }
 
 func (s *spool) close() { _ = s.file.Close() }
-
-// crlfWriter writes a CR before each LF that has none.
-type crlfWriter struct {
-	w    *bufio.Writer
-	last byte
-	size int64
-}
-
-func (c *crlfWriter) Write(p []byte) (int, error) {
-	for i, b := range p {
-		if b == '\n' && c.last != '\r' {
-			if err := c.w.WriteByte('\r'); err != nil {
-				return i, err
-			}
-			c.size++
-		}
-		if err := c.w.WriteByte(b); err != nil {
-			return i, err
-		}
-		c.size++
-		c.last = b
-	}
-	return len(p), nil
-}
-
-// lineChecker finds what DATA cannot carry: a NUL, a CR or an LF on its own,
-// and a last line without an end.
-type lineChecker struct {
-	last byte
-	bad  bool
-	any  bool
-}
-
-func (l *lineChecker) Write(p []byte) (int, error) {
-	for _, c := range p {
-		if c == 0 || (l.last == '\r') != (c == '\n') {
-			l.bad = true
-		}
-		l.last = c
-		l.any = true
-	}
-	return len(p), nil
-}
-
-func (l *lineChecker) ok() bool { return !l.bad && (!l.any || l.last == '\n') }

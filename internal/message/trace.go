@@ -2,11 +2,14 @@ package message
 
 import (
 	"bytes"
-	"crypto/tls"
 	"fmt"
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/google-workspace-relay/internal/config"
 )
@@ -19,10 +22,8 @@ type Trace struct {
 	Time       time.Time
 	ClientIP   netip.Addr
 	ClientName string // the validated reverse name, or empty
-	Helo       string
-	Protocol   string // SMTP or ESMTP
+	Peer       smtpd.Peer
 	SMTPUTF8   bool
-	TLS        *tls.ConnectionState
 	Sender     string
 	Recipients []string
 	SPF        string
@@ -78,30 +79,12 @@ func (t Trace) forged(f Field) bool {
 // received writes the Received field. Gmail reads the address of the sender
 // from it, and does the SPF check on that address.
 func (t Trace) received() string {
-	name := "unknown"
-	if t.ClientName != "" {
-		name = token(t.ClientName)
-	}
-
-	proto := t.Protocol
-	if t.SMTPUTF8 {
-		proto = "UTF8SMTP"
-	}
-	tlsInfo := ""
-	if t.TLS != nil {
-		proto += "S"
-		tlsInfo = fmt.Sprintf("\r\n\t(version=%s cipher=%s)", strings.ReplaceAll(tls.VersionName(t.TLS.Version), " ", ""), tls.CipherSuiteName(t.TLS.CipherSuite))
-	}
-
+	r := smtpd.Received{Peer: t.Peer, ClientName: t.ClientName, ID: t.ID, SMTPUTF8: t.SMTPUTF8, Time: t.Time}
 	// With more than one recipient, "for" would show a Bcc to the others.
-	forInfo := ""
 	if len(t.Recipients) == 1 {
-		forInfo = fmt.Sprintf("\r\n\tfor <%s>", token(t.Recipients[0]))
+		r.Recipient = t.Recipients[0]
 	}
-
-	return fmt.Sprintf("Received: from %s (%s [%s])\r\n\tby %s with %s id %s%s%s;\r\n\t%s\r\n",
-		token(t.Helo), name, addressLiteral(t.ClientIP), t.Hostname, proto, t.ID, tlsInfo, forInfo,
-		t.Time.Format(time.RFC1123Z))
+	return r.String()
 }
 
 func (t Trace) authenticationResults() string {
@@ -118,7 +101,7 @@ func (t Trace) authenticationResults() string {
 	if t.Sender == "" {
 		property = "smtp.helo"
 	}
-	fmt.Fprintf(&b, ";\r\n\tspf=%s %s=%s", t.SPF, property, token(t.SPFDomain))
+	fmt.Fprintf(&b, ";\r\n\tspf=%s %s=%s", t.SPF, property, t.token(t.SPFDomain))
 
 	if len(t.DKIM) == 0 {
 		b.WriteString(";\r\n\tdkim=none")
@@ -126,13 +109,13 @@ func (t Trace) authenticationResults() string {
 	for _, d := range t.DKIM {
 		fmt.Fprintf(&b, ";\r\n\tdkim=%s", d.Result)
 		if d.Domain != "" {
-			fmt.Fprintf(&b, " header.d=%s", token(d.Domain))
+			fmt.Fprintf(&b, " header.d=%s", t.token(d.Domain))
 		}
 	}
 
 	fmt.Fprintf(&b, ";\r\n\tdmarc=%s", t.DMARC.Result)
 	if t.DMARC.Domain != "" {
-		fmt.Fprintf(&b, " header.from=%s", token(t.DMARC.Domain))
+		fmt.Fprintf(&b, " header.from=%s", t.token(t.DMARC.Domain))
 	}
 	b.WriteString("\r\n")
 	return b.String()
@@ -140,7 +123,7 @@ func (t Trace) authenticationResults() string {
 
 func (t Trace) receivedSPF() string {
 	return fmt.Sprintf("Received-SPF: %s client-ip=%s;\r\n\tenvelope-from=\"%s\";\r\n\thelo=\"%s\"; receiver=%s;\r\n",
-		t.SPF, t.ClientIP, token(t.Sender), token(t.Helo), t.Hostname)
+		t.SPF, t.ClientIP, t.token(t.Sender), t.token(t.Peer.HeloName), t.Hostname)
 }
 
 // verdict writes the field that the message tagging of the Gmail inbound
@@ -153,23 +136,25 @@ func (t Trace) verdict() string {
 	return fmt.Sprintf("%s: %s (%s)\r\n", name, t.Verdict, strings.Join(t.Reasons, ", "))
 }
 
-// addressLiteral writes an address in the form of RFC 5321 section 4.1.3,
-// without the brackets.
-func addressLiteral(ip netip.Addr) string {
-	if ip.Is6() {
-		return "IPv6:" + ip.String()
-	}
-	return ip.String()
-}
+// maxToken is the length of the longest address, from RFC 5321 section 4.5.3.1.
+// It keeps a line shorter than the 998 octets of RFC 5322.
+const maxToken = 320
 
-// token replaces each character that has a meaning in a header field. The
-// client chooses the HELO name and the addresses. It must not be able to end
-// a comment, and so write a client address of its own.
-func token(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r <= ' ' || r == 0x7f || strings.ContainsRune(`()<>[]"\;,`, r) {
+// token replaces each character that has a meaning in a header field or that
+// is not printable, and it cuts a long value. The client chooses the HELO name
+// and the addresses. It must not be able to end a comment, and so write a
+// result of its own. Unicode stays only in a message with SMTPUTF8.
+func (t Trace) token(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == ' ' || r == utf8.RuneError || !unicode.IsPrint(r):
+			return '?'
+		case r > unicode.MaxASCII && !t.SMTPUTF8:
+			return '?'
+		case strings.ContainsRune(`()<>[]"\;,`, r):
 			return '?'
 		}
 		return r
 	}, s)
+	return strings.ToValidUTF8(s[:min(len(s), maxToken)], "")
 }

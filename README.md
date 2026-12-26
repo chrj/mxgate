@@ -125,7 +125,7 @@ The configuration is one JSON file. The default path is `/etc/google-workspace-r
 | `limits.max_connections` | `100` | Open connections. |
 | `limits.max_recipients` | `100` | Recipients of one message. |
 | `limits.max_rejected_recipients` | `10` | Refused recipients before the relay closes the session. |
-| `limits.max_message_bytes` | `52428800` | Size of a message. |
+| `limits.max_message_bytes` | `52428800` | Size of a message, with the `<CRLF>` of each line. |
 | `limits.max_header_bytes` | `524288` | Size of a header. |
 | `limits.max_hops` | `100` | `Received` fields in a message. More of them mean a mail loop. |
 | `limits.max_dkim_signatures` | `10` | Signatures to check in one message. |
@@ -183,7 +183,7 @@ The audit log holds no subject and no content. It does hold e-mail addresses and
 ## Limits
 
 - The relay is for incoming mail only. Send outgoing mail directly through Google.
-- The relay takes a `BINARYMIME` message only if it consists of whole lines, because Google does not offer `BINARYMIME`.
+- The relay does not offer `BINARYMIME`, because Google does not take it. A sender then sends the message in another form.
 - The relay writes no ARC headers.
 
 ## Development

@@ -2,10 +2,12 @@ package message
 
 import (
 	"io"
-	"net/netip"
+	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/google-workspace-relay/internal/config"
 )
@@ -83,37 +85,58 @@ func TestPrependRemovesForgedFields(t *testing.T) {
 	}
 }
 
+func client(ip, helo string) smtpd.Peer {
+	return smtpd.Peer{
+		Addr: &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000}, HeloName: helo,
+		ServerName: "mx.example.com", Protocol: smtpd.ESMTP,
+	}
+}
+
 func TestReceived(t *testing.T) {
 	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	tests := map[string]struct {
 		trace Trace
 		want  string
 	}{
-		"IPv4": {
-			Trace{Hostname: "mx.example.com", ID: "ID1", Time: at, Helo: "mail.example.net", ClientName: "out.example.net", ClientIP: netip.MustParseAddr("192.0.2.7"), Protocol: "ESMTP", Recipients: []string{"a@example.com"}},
+		"one recipient": {
+			Trace{ID: "ID1", Time: at, ClientName: "out.example.net", Peer: client("192.0.2.7", "mail.example.net"), Recipients: []string{"a@example.com"}},
 			"Received: from mail.example.net (out.example.net [192.0.2.7])\r\n\tby mx.example.com with ESMTP id ID1\r\n\tfor <a@example.com>;\r\n\tFri, 25 Dec 2026 10:00:00 +0000\r\n",
 		},
-		"IPv6 with two recipients": {
-			Trace{Hostname: "mx.example.com", ID: "ID1", Time: at, Helo: "h", ClientIP: netip.MustParseAddr("2001:db8::1"), Protocol: "SMTP", Recipients: []string{"a@example.com", "b@example.com"}},
-			"Received: from h (unknown [IPv6:2001:db8::1])\r\n\tby mx.example.com with SMTP id ID1;\r\n\tFri, 25 Dec 2026 10:00:00 +0000\r\n",
-		},
-		"HELO name with an address of its own": {
-			Trace{Hostname: "mx.example.com", ID: "ID1", Time: at, Helo: "x(y[8.8.8.8])\r\nX: y", ClientIP: netip.MustParseAddr("192.0.2.7"), Protocol: "SMTP"},
-			"Received: from x?y?8.8.8.8??????X:?y (unknown [192.0.2.7])\r\n\tby mx.example.com with SMTP id ID1;\r\n\tFri, 25 Dec 2026 10:00:00 +0000\r\n",
+		"two recipients": {
+			Trace{ID: "ID1", Time: at, Peer: client("2001:db8::1", "h"), Recipients: []string{"a@example.com", "b@example.com"}},
+			"Received: from h (unknown [IPv6:2001:db8::1])\r\n\tby mx.example.com with ESMTP id ID1;\r\n\tFri, 25 Dec 2026 10:00:00 +0000\r\n",
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := tt.trace.received()
-			// The count of the replacement characters is not the point here.
-			squeeze := func(s string) string {
-				for strings.Contains(s, "??") {
-					s = strings.ReplaceAll(s, "??", "?")
-				}
-				return s
-			}
-			if squeeze(got) != squeeze(tt.want) {
+			if got := tt.trace.received(); got != tt.want {
 				t.Errorf("got\n%s\nwant\n%s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReceivedSPFTakesNoTextOfTheClient(t *testing.T) {
+	tests := map[string]struct {
+		helo, sender string
+		smtputf8     bool
+		want         string
+	}{
+		"specials":              {"x\"; y", "a@example.net", false, "envelope-from=\"a@example.net\";\r\n\thelo=\"x???y\";"},
+		"line break":            {"x\r\nX:", "a@example.net", false, "envelope-from=\"a@example.net\";\r\n\thelo=\"x??X:\";"},
+		"C1 control":            {"x\u0085y", "a@example.net", true, "envelope-from=\"a@example.net\";\r\n\thelo=\"x?y\";"},
+		"invalid UTF-8":         {"x\xffy", "a@example.net", true, "envelope-from=\"a@example.net\";\r\n\thelo=\"x?y\";"},
+		"Unicode":               {"mål.example", "å@example.net", false, "envelope-from=\"?@example.net\";\r\n\thelo=\"m?l.example\";"},
+		"Unicode with SMTPUTF8": {"mål.example", "å@example.net", true, "envelope-from=\"å@example.net\";\r\n\thelo=\"mål.example\";"},
+		"long name":             {strings.Repeat("x", 2000), "a@example.net", false, "\thelo=\"" + strings.Repeat("x", 320) + "\";"},
+		// Each "å" has two octets, so the limit of 320 octets falls inside one.
+		"long Unicode name": {"a" + strings.Repeat("å", 200), "a@example.net", true, "\thelo=\"a" + strings.Repeat("å", 159) + "\";"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := Trace{Peer: client("192.0.2.7", tt.helo), Sender: tt.sender, SMTPUTF8: tt.smtputf8}.receivedSPF()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("got\n%q\nwant it to hold\n%q", got, tt.want)
 			}
 		})
 	}

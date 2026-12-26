@@ -86,6 +86,7 @@ func (r *Relay) Install(srv *smtpd.Server) {
 	srv.WriteTimeout = limits.WriteTimeout.D()
 	srv.DataTimeout = limits.DataTimeout.D()
 	srv.EnableSMTPUTF8 = true
+	srv.DisableBinaryMIME = true // Google does not offer it
 
 	allow := func(context.Context, smtpd.Peer) error { return nil }
 	if rl := r.Config.RateLimit; rl.Enabled {
@@ -140,10 +141,7 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 	if rbl.Action == config.Off || s.trusted {
 		return ctx, nil
 	}
-	if s.rbl, err = r.Checker.Listed(ctx, s.ip, rbl.Zones); err != nil {
-		r.Logger.WarnContext(ctx, "a blocklist lookup failed, that list counts as clean",
-			"session", s.id, "client_ip", s.ip, "error", err)
-	}
+	s.rbl = r.Checker.Listed(ctx, peer, rbl.Zones)
 	return ctx, nil
 }
 
@@ -158,7 +156,7 @@ func (r *Relay) mail(ctx context.Context, peer smtpd.Peer, sender string) (conte
 		id:      rand.Text(),
 		started: time.Now(),
 		sender:  sender,
-		spf:     r.Checker.SPF(ctx, s.ip, peer.HeloName, sender),
+		spf:     r.Checker.SPF(ctx, peer, sender),
 	}
 	return ctx, nil
 }
