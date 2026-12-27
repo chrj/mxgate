@@ -302,7 +302,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} offset $__range) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} * 0))",
+          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} offset $__range) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__range]) * 0))",
           "legendFormat": "Tagged as spam",
           "refId": "A",
           "instant": true,
@@ -367,7 +367,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} offset $__range) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} * 0))",
+          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} offset $__range) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__range]) * 0))",
           "legendFormat": "Refused",
           "refId": "A",
           "instant": true,
@@ -489,7 +489,7 @@
       "id": 7,
       "type": "stat",
       "title": "No encryption",
-      "description": "The share of transactions from senders that did not use STARTTLS. Look at this value before you set tls.require.",
+      "description": "The share of transactions from senders that did not use STARTTLS. Look at this value before you set tls.require. It also counts the first event of a series, which increase() alone does not show.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -501,7 +501,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(sum(increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\", version=\"none\"}[$__range])) or vector(0)) / (sum(increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range])) > 0)",
+          "expr": "(sum (increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\", version=\"none\"}[$__range]) + ((min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\", version=\"none\"}[$__range]) unless mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\", version=\"none\"} offset $__range) or min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\", version=\"none\"}[$__range]) * 0)) or vector(0)) / (sum (increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) * 0)) > 0)",
           "legendFormat": "No encryption",
           "refId": "A",
           "instant": true,
@@ -762,7 +762,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} offset $__interval) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} * 0))",
+          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"} offset $__interval) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"tag\"}[$__interval]) * 0))",
           "legendFormat": "tag",
           "refId": "A"
         },
@@ -772,7 +772,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} offset $__interval) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} * 0))",
+          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"} offset $__interval) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"reject\"}[$__interval]) * 0))",
           "legendFormat": "reject",
           "refId": "B"
         },
@@ -782,7 +782,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"} offset $__interval) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"} * 0))",
+          "expr": "sum (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"}[$__interval]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"}[$__interval]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"} offset $__interval) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\", action=\"defer\"}[$__interval]) * 0))",
           "legendFormat": "defer",
           "refId": "C"
         }
@@ -895,7 +895,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (filter, action) (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"} * 0)) > 0",
+          "expr": "sum by (filter, action) (increase(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or min_over_time(mxgate_filter_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) * 0)) > 0",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1395,7 +1395,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"} * 0))",
+          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"lookup\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) * 0))",
           "legendFormat": "lookup",
           "refId": "A"
         },
@@ -1405,7 +1405,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"} * 0))",
+          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"connect\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) * 0))",
           "legendFormat": "connect",
           "refId": "B"
         },
@@ -1415,7 +1415,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"} * 0))",
+          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"mail\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) * 0))",
           "legendFormat": "mail",
           "refId": "C"
         },
@@ -1425,7 +1425,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"} * 0))",
+          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"rcpt\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) * 0))",
           "legendFormat": "rcpt",
           "refId": "D"
         },
@@ -1435,7 +1435,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"} * 0))",
+          "expr": "sum (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"} offset $__interval) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", operation=\"message\", outcome!=\"ok\", upstream=~\"$upstream\"}[$__interval]) * 0))",
           "legendFormat": "message",
           "refId": "E"
         }
@@ -1578,7 +1578,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (upstream, operation, outcome) (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} offset $__range) or mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} * 0)) > 0",
+          "expr": "sum by (upstream, operation, outcome) (increase(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) + ((min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) unless mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} offset $__range) or min_over_time(mxgate_upstream_duration_seconds_count{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) * 0)) > 0",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1682,7 +1682,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (check, result) (increase(mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"} * 0)) > 0",
+          "expr": "sum by (check, result) (increase(mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or min_over_time(mxgate_check_results_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) * 0)) > 0",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1991,7 +1991,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (version, cipher) (increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"} * 0)) > 0",
+          "expr": "sum by (version, cipher) (increase(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) + ((min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) unless mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"} offset $__range) or min_over_time(mxgate_client_tls_total{job=~\"$job\", instance=~\"$instance\"}[$__range]) * 0)) > 0",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -2080,7 +2080,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (upstream, version, cipher) (increase(mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) + ((min_over_time(mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) unless mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} offset $__range) or mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} * 0)) > 0",
+          "expr": "sum by (upstream, version, cipher) (increase(mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) + ((min_over_time(mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) unless mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"} offset $__range) or min_over_time(mxgate_upstream_tls_total{job=~\"$job\", instance=~\"$instance\", upstream=~\"$upstream\"}[$__range]) * 0)) > 0",
           "legendFormat": "",
           "refId": "A",
           "instant": true,

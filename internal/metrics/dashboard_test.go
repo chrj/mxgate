@@ -21,6 +21,9 @@ func TestDashboardUsesKnownMetrics(t *testing.T) {
 			Title   string
 			Targets []struct{ Expr string }
 		}
+		Templating struct {
+			List []struct{ Name, Definition string }
+		}
 	}
 	if err := json.Unmarshal(data, &dashboard); err != nil {
 		t.Fatal(err)
@@ -43,19 +46,27 @@ func TestDashboardUsesKnownMetrics(t *testing.T) {
 	}
 
 	names := regexp.MustCompile(`mxgate_\w+`)
-	used := 0
-	for _, p := range dashboard.Panels {
-		for _, target := range p.Targets {
-			for _, name := range names.FindAllString(target.Expr, -1) {
-				used++
-				family := strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_count")
-				if !known[name] && !known[family] {
-					t.Errorf("the panel %q uses %s, and the relay has no such metric", p.Title, name)
-				}
+	check := func(user, query string) int {
+		used := names.FindAllString(query, -1)
+		for _, name := range used {
+			family := strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_count")
+			if !known[name] && !known[family] {
+				t.Errorf("%s uses %s, and the relay has no such metric", user, name)
 			}
 		}
+		return len(used)
 	}
-	if used == 0 {
-		t.Error("the dashboard uses no metric of the relay")
+
+	inPanels, inVariables := 0, 0
+	for _, p := range dashboard.Panels {
+		for _, target := range p.Targets {
+			inPanels += check("the panel "+p.Title, target.Expr)
+		}
+	}
+	for _, v := range dashboard.Templating.List {
+		inVariables += check("the variable "+v.Name, v.Definition)
+	}
+	if inPanels == 0 || inVariables == 0 {
+		t.Errorf("found %d metrics in the panels and %d in the variables, want some in both", inPanels, inVariables)
 	}
 }
