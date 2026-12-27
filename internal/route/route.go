@@ -220,7 +220,7 @@ func (r Router) exchangers(ctx context.Context, domain string) ([]string, error)
 		if own >= 0 && mx.Pref >= records[own].Pref {
 			break
 		}
-		host := strings.TrimSuffix(mx.Host, ".")
+		host := strings.ToLower(strings.TrimSuffix(mx.Host, "."))
 		if host == "" {
 			return nil, fmt.Errorf("%w: %s has a null MX record, correct the route", errNoMail, domain)
 		}
