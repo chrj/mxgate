@@ -208,6 +208,7 @@ func (r *Relay) mail(ctx context.Context, peer smtpd.Peer, sender string) (conte
 	}
 	s.tx = &transaction{id: rand.Text(), started: time.Now(), sender: sender}
 	s.tx.spf = r.Checker.SPF(ctx, peer, sender)
+	r.Metrics.ClientTLS(peer.TLS)
 	r.Metrics.Check("spf", s.tx.started, s.tx.spf.Result)
 	return ctx, nil
 }
@@ -221,7 +222,7 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 		return ctx, errors.New("RCPT TO came without a transaction")
 	}
 
-	if err := r.takeRecipient(ctx, s, rcpt); err != nil {
+	if err := r.takeRecipient(ctx, s, peer, rcpt); err != nil {
 		if !errors.Is(err, errOtherDestination) {
 			s.rejected++
 		}
@@ -248,11 +249,11 @@ var errOtherDestination = smtpd.Error{Code: 452, Enhanced: smtpd.EnhancedCode{4,
 
 // takeRecipient asks the filters and then the destination. Each error is an
 // smtpd.Error.
-func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) error {
+func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, rcpt string) error {
 	if s.rejected >= r.Config.Limits.MaxRejectedRecipients {
 		return smtpd.Error{Code: 421, Enhanced: smtpd.EnhancedCode{4, 7, 0}, Message: "Too many refused recipients, closing the connection"}
 	}
-	if err := r.checkEnvelope(s, rcpt); err != nil {
+	if err := r.checkEnvelope(s, peer, rcpt); err != nil {
 		return err
 	}
 
@@ -300,7 +301,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 // checkEnvelope makes the decisions that need no message. The mailbox comes
 // last, so that a client that a filter refuses does not learn which mailboxes
 // exist.
-func (r *Relay) checkEnvelope(s *session, rcpt string) error {
+func (r *Relay) checkEnvelope(s *session, peer smtpd.Peer, rcpt string) error {
 	if !containsFold(r.Config.Domains, strings.ToLower(message.Domain(rcpt))) {
 		return r.refusal("domains", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"})
 	}
@@ -309,10 +310,37 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 			return err
 		}
 	}
+	if peer.TLS == nil {
+		if err := r.requireTLS(s.tx.sender, rcpt); err != nil {
+			return err
+		}
+	}
 	if !r.Config.RouteNames(rcpt) && !hasMailbox(r.Config.Mailboxes, rcpt) {
 		return r.refusal("mailboxes", errNoMailbox)
 	}
 	return nil
+}
+
+// requireTLS refuses a sender or a recipient whose mail needs encryption. It also
+// applies to a trusted client, because it is not a filter for spam.
+func (r *Relay) requireTLS(sender, rcpt string) error {
+	reply := smtpd.Error{Code: 530, Enhanced: smtpd.EnhancedCode{5, 7, 10}}
+	if matchesAddress(r.Config.TLS.RequireFrom, sender) || matchesAddress(r.Config.TLS.RequireFrom, withoutTag(sender)) {
+		reply.Message = "Mail from this sender needs encryption, use STARTTLS"
+		return r.refusal("require_from", reply)
+	}
+	if matchesAddress(r.Config.TLS.RequireFor, rcpt) || matchesAddress(r.Config.TLS.RequireFor, withoutTag(rcpt)) {
+		reply.Message = "Mail for this recipient needs encryption, use STARTTLS"
+		return r.refusal("require_for", reply)
+	}
+	return nil
+}
+
+// withoutTag returns alice@example.com for alice+news@example.com.
+func withoutTag(addr string) string {
+	domain := message.Domain(addr)
+	base, _, _ := strings.Cut(strings.TrimSuffix(addr, "@"+domain), "+")
+	return base + "@" + domain
 }
 
 // filterEnvelope applies the filters that need no message. The recipient comes

@@ -17,7 +17,7 @@ func router(routes map[string]config.Route) Router {
 	cfg := &config.Config{Hostname: "mx.example.com", Routes: routes, DNS: config.DNS{Timeout: config.Duration(5 * time.Second)}}
 	return Router{
 		Config: cfg,
-		Dialer: upstream.Dialer{Config: config.Outgoing{RequireTLS: true}},
+		Dialer: upstream.Dialer{Config: config.Outgoing{RequireTLS: true, MinTLSVersion: "1.2"}},
 		Resolver: dnstest.Resolver{
 			// net.Resolver sorts the records by their preference, and it puts
 			// the ones with the same preference in a random order.
@@ -85,6 +85,8 @@ func TestSharedTransactions(t *testing.T) {
 		"f3@example.com": {Forward: "two@example.org", Sender: "relay@example.com"},
 		"c1@example.com": {Command: []string{"/bin/true"}},
 		"s1@example.com": {SMTP: []string{"a.example:25"}},
+		"s3@example.com": {SMTP: []string{"a.example:25"}, MinTLSVersion: "1.3"},
+		"s4@example.com": {SMTP: []string{"a.example:25"}, MinTLSVersion: "1.2"},
 		"s2@example.com": {SMTP: []string{"a.example:25"}},
 		"n1@example.com": {To: "mail", SMTP: []string{"a.example:25"}},
 		"*@example.com":  mail,
@@ -102,6 +104,8 @@ func TestSharedTransactions(t *testing.T) {
 		"same domain":               {"f1@example.com", "f2@example.com", true},
 		"another sender":            {"f2@example.com", "f3@example.com", false},
 		"same servers":              {"s1@example.com", "s2@example.com", true},
+		"another TLS version":       {"s1@example.com", "s3@example.com", false},
+		"default TLS version":       {"s1@example.com", "s4@example.com", true},
 		"server with a name":        {"n1@example.com", "s1@example.com", true},
 		"copy with one server":      {"b1@example.com", "b2@example.com", true},
 		"copy and no copy":          {"b1@example.com", "y@example.com", false},

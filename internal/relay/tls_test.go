@@ -1,0 +1,129 @@
+package relay
+
+import (
+	"context"
+	"crypto/tls"
+	"net/netip"
+	"net/textproto"
+	"strings"
+	"testing"
+
+	"github.com/chrj/smtpd/v2/smtptest"
+
+	"github.com/chrj/mxgate/internal/config"
+)
+
+// sendPlain sends an envelope without STARTTLS and returns the reply code to the
+// recipient.
+func (w *world) sendPlain(from, to string) int {
+	w.t.Helper()
+	conn, err := w.relay.DialContext(context.Background(), "tcp", w.relay.Addr)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	c := textproto.NewConn(conn)
+	defer func() { _ = c.Close() }()
+	if _, _, err := c.ReadResponse(220); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, cmd := range []string{"EHLO client.example.net", "MAIL FROM:<" + from + ">"} {
+		if err := smtptest.Cmd(c, 250, "%s", cmd); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	return code(w.t, smtptest.Cmd(c, 250, "RCPT TO:<%s>", to))
+}
+
+func TestRequireTLSForSome(t *testing.T) {
+	for name, tt := range map[string]struct {
+		from, to string
+		plain    int // the reply without TLS
+	}{
+		"nobody requires it":  {"a@example.net", "bob@example.com", 250},
+		"domain of a sender":  {"a@bank.example", "bob@example.com", 530},
+		"subdomain":           {"a@mail.Bank.example", "bob@example.com", 530},
+		"other domain":        {"a@notbank.example", "bob@example.com", 250},
+		"address of a sender": {"Carol@example.net", "bob@example.com", 530},
+		"tag of a sender":     {"carol+x@example.net", "bob@example.com", 530},
+		"recipient":           {"a@example.net", "Alice@example.com", 530},
+		"tag of a recipient":  {"a@example.net", "alice+news@example.com", 530},
+		"bounce":              {"", "bob@example.com", 250},
+		"bounce, recipient":   {"", "alice@example.com", 530},
+	} {
+		for _, trusted := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t, options{config: func(c *config.Config) {
+					c.TLS.RequireFrom = []string{"bank.example", "carol@example.net"}
+					c.TLS.RequireFor = []string{"alice@example.com"}
+					if trusted {
+						c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+					}
+				}})
+				if got := w.sendPlain(tt.from, tt.to); got != tt.plain {
+					t.Errorf("without TLS: got %d, want %d", got, tt.plain)
+				}
+				if got := w.send(tt.from, tt.to, strings.Replace(good, "a@example.net", "a@other.example", 1)); got != 250 {
+					t.Errorf("with TLS: got %d, want 250", got)
+				}
+			})
+		}
+	}
+}
+
+func TestMinTLSVersionOfADestination(t *testing.T) {
+	for name, tt := range map[string]struct {
+		server          uint16 // the highest version of the server
+		outgoing, route string
+		code            int
+	}{
+		"old server":                   {tls.VersionTLS12, "1.2", "", 250},
+		"old server, 1.3 for all":      {tls.VersionTLS12, "1.3", "", 451},
+		"old server, 1.3 in the route": {tls.VersionTLS12, "1.2", "1.3", 451},
+		"old server, 1.2 in the route": {tls.VersionTLS12, "1.3", "1.2", 250},
+		"new server, 1.3 for all":      {tls.VersionTLS13, "1.3", "", 250},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := &other{}
+			o.Server = smtptest.NewUnstartedServer(o.mail.Handler)
+			o.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tt.server}
+			o.StartSTARTTLS()
+			defer o.Close()
+
+			w := newWorld(t, routes(map[string]config.Route{"alice@example.com": {SMTP: []string{"one.example:25"}, MinTLSVersion: tt.route}}))
+			w.connectAll(map[string]*other{"one.example": o})
+			w.app.Router.Dialer.Config.MinTLSVersion = tt.outgoing
+			if got := w.send("a@example.net", "alice@example.com", good); got != tt.code {
+				t.Errorf("got %d, want %d", got, tt.code)
+			}
+		})
+	}
+}
+
+func TestMetricsOfTLS(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) { c.TLS.RequireFor = []string{"alice@example.com"} }})
+	w.sendPlain("a@example.net", "alice@example.com")
+	w.send("a@example.net", "bob@example.com", good)
+
+	got := w.scrape()
+	for _, want := range []string{
+		`mxgate_client_tls_total{cipher="none",version="none"} 1`,
+		`mxgate_client_tls_total{cipher="TLS_AES_128_GCM_SHA256",version="TLS 1.3"} 1`,
+		`mxgate_upstream_tls_total{cipher="TLS_AES_128_GCM_SHA256",upstream="UPSTREAM",version="TLS 1.3"} 1`,
+		`mxgate_filter_matches_total{action="reject",filter="require_for"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("%s is missing in:\n%s", want, got)
+		}
+	}
+
+	plain := smtptest.NewServer(new(smtptest.Recorder).Handler)
+	defer plain.Close()
+	w = newWorld(t, options{config: func(c *config.Config) {
+		c.Routes["*@*"] = config.Route{SMTP: []string{plain.Addr}}
+		c.Outgoing.RequireTLS = false
+	}})
+	w.send("a@example.net", "bob@example.com", good)
+	if got, want := w.scrape(), `mxgate_upstream_tls_total{cipher="none",upstream="UPSTREAM",version="none"} 1`; !strings.Contains(got, want) {
+		t.Errorf("%s is missing in:\n%s", want, got)
+	}
+}

@@ -5,6 +5,7 @@
 package metrics
 
 import (
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/textproto"
@@ -55,6 +56,8 @@ type Set struct {
 	checkDuration   *prometheus.HistogramVec
 	checkResults    *prometheus.CounterVec
 	upstream        *prometheus.HistogramVec
+	clientTLS       *prometheus.CounterVec
+	upstreamTLS     *prometheus.CounterVec
 	auditLost       prometheus.Counter
 }
 
@@ -84,6 +87,8 @@ func New(version string) *Set {
 		checkDuration:   auto.NewHistogramVec(histogram("mxgate_check_duration_seconds", "Time of each check.", seconds), []string{"check"}),
 		checkResults:    counter("mxgate_check_results_total", "Results of the checks.", "check", "result"),
 		upstream:        auto.NewHistogramVec(histogram("mxgate_upstream_duration_seconds", "Time of each operation with an upstream or another destination, by outcome.", seconds), []string{"upstream", "operation", "outcome"}),
+		clientTLS:       counter("mxgate_client_tls_total", "Transactions of clients, by the TLS of the session.", "version", "cipher"),
+		upstreamTLS:     counter("mxgate_upstream_tls_total", "Sessions with an upstream or another server, by the TLS of the session.", "upstream", "version", "cipher"),
 		auditLost:       auto.NewCounter(prometheus.CounterOpts{Name: "mxgate_audit_events_lost_total", Help: "Events that the relay did not write to the audit log."}),
 	}
 	auto.NewGaugeVec(prometheus.GaugeOpts{Name: "mxgate_build_info", Help: "The value is always 1, the label holds the version."}, []string{"version"}).
@@ -185,6 +190,32 @@ func (s *Set) Upstream(name, operation string, start time.Time, err error) {
 		return
 	}
 	s.upstream.WithLabelValues(name, operation, outcome(err)).Observe(time.Since(start).Seconds())
+}
+
+// ClientTLS counts a transaction of a client. A nil state means no encryption.
+func (s *Set) ClientTLS(state *tls.ConnectionState) {
+	if s == nil {
+		return
+	}
+	version, cipher := tlsNames(state)
+	s.clientTLS.WithLabelValues(version, cipher).Inc()
+}
+
+// UpstreamTLS counts a session with the server name. A nil state means no
+// encryption.
+func (s *Set) UpstreamTLS(name string, state *tls.ConnectionState) {
+	if s == nil {
+		return
+	}
+	version, cipher := tlsNames(state)
+	s.upstreamTLS.WithLabelValues(name, version, cipher).Inc()
+}
+
+func tlsNames(state *tls.ConnectionState) (version, cipher string) {
+	if state == nil {
+		return "none", "none"
+	}
+	return tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite)
 }
 
 // AuditLost counts an event that is not in the audit log.

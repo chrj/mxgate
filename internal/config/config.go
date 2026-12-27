@@ -112,12 +112,18 @@ type TLS struct {
 	KeyFile    string `toml:"key_file"`
 	MinVersion string `toml:"min_version"` // 1.2 or 1.3
 	// Require refuses mail from a client that does not use STARTTLS.
-	Require bool `toml:"require"`
+	// RequireFrom and RequireFor do this only for some senders and recipients.
+	// They hold addresses and domains. A domain also matches its subdomains.
+	Require     bool     `toml:"require"`
+	RequireFrom []string `toml:"require_from"`
+	RequireFor  []string `toml:"require_for"`
 }
 
 // Version returns MinVersion as a constant of crypto/tls.
-func (t TLS) Version() uint16 {
-	if t.MinVersion == "1.3" {
+func (t TLS) Version() uint16 { return tlsVersion(t.MinVersion) }
+
+func tlsVersion(v string) uint16 {
+	if v == "1.3" {
 		return tls.VersionTLS13
 	}
 	return tls.VersionTLS12
@@ -128,11 +134,16 @@ type Outgoing struct {
 	// RequireTLS refuses a server that does not offer STARTTLS. The relay always
 	// checks the certificate of a server that offers it. A route can replace
 	// this value.
-	RequireTLS     bool     `toml:"require_tls"`
+	RequireTLS bool `toml:"require_tls"`
+	// MinTLSVersion is for a server that offers STARTTLS. A route can replace it.
+	MinTLSVersion  string   `toml:"min_tls_version"` // 1.2 or 1.3
 	ConnectTimeout Duration `toml:"connect_timeout"`
 	CommandTimeout Duration `toml:"command_timeout"`
 	DataTimeout    Duration `toml:"data_timeout"`
 }
+
+// Version returns MinTLSVersion as a constant of crypto/tls.
+func (o Outgoing) Version() uint16 { return tlsVersion(o.MinTLSVersion) }
 
 // Route is the destination of a mailbox. Exactly one of Copy, To, Maildir,
 // Command, Forward and SMTP is set.
@@ -155,9 +166,10 @@ type Route struct {
 	Sender string `toml:"sender"`
 	// SMTP holds the "host:port" of servers. The relay tries them in order.
 	SMTP []string `toml:"smtp"`
-	// RequireTLS is for Forward and SMTP. Without it, the value of the
-	// Outgoing applies.
-	RequireTLS *bool `toml:"require_tls"`
+	// RequireTLS and MinTLSVersion are for Forward and SMTP. Without them, the
+	// values of Outgoing apply.
+	RequireTLS    *bool  `toml:"require_tls"`
+	MinTLSVersion string `toml:"min_tls_version"`
 }
 
 // Targets returns the routes that each get the message: the ones of Copy, or r
@@ -350,6 +362,7 @@ func defaults() *Config {
 		TLS:             TLS{MinVersion: "1.2"},
 		Outgoing: Outgoing{
 			RequireTLS:     true,
+			MinTLSVersion:  "1.2",
 			ConnectTimeout: Duration(15 * time.Second),
 			CommandTimeout: Duration(time.Minute),
 			DataTimeout:    Duration(5 * time.Minute),
@@ -399,7 +412,7 @@ func Parse(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("unknown key %s, correct its name or put it under the right table", unknown[0])
 	}
 
-	for _, list := range [][]string{c.Domains, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
+	for _, list := range [][]string{c.Domains, c.TLS.RequireFrom, c.TLS.RequireFor, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
 		for i := range list {
 			list[i] = strings.ToLower(list[i])
 		}
@@ -551,11 +564,13 @@ func (c *Config) validate() error {
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		return errors.New("tls.cert_file and tls.key_file go together, set both or none")
 	}
-	if c.TLS.Require && c.TLS.CertFile == "" {
-		return errors.New("tls.require needs tls.cert_file and tls.key_file")
+	if err := c.validateRequireTLS(); err != nil {
+		return err
 	}
-	if c.TLS.MinVersion != "1.2" && c.TLS.MinVersion != "1.3" {
-		return fmt.Errorf("tls.min_version is %q, use 1.2 or 1.3", c.TLS.MinVersion)
+	for key, v := range map[string]string{"tls.min_version": c.TLS.MinVersion, "outgoing.min_tls_version": c.Outgoing.MinTLSVersion} {
+		if !isTLSVersion(v) {
+			return fmt.Errorf("%s is %q, use 1.2 or 1.3", key, v)
+		}
 	}
 	if c.DNS.Server != "" && !isHostPort(c.DNS.Server) {
 		return fmt.Errorf("dns.server: %q must have the form host:port", c.DNS.Server)
@@ -598,6 +613,33 @@ func (c *Config) validate() error {
 	}
 	return c.Filter.validate()
 }
+
+// validateRequireTLS finds each entry that can never match, because the relay
+// then takes the mail without encryption.
+func (c *Config) validateRequireTLS() error {
+	t := c.TLS
+	if t.CertFile == "" && (t.Require || len(t.RequireFrom) > 0 || len(t.RequireFor) > 0) {
+		return errors.New("tls.require, tls.require_from and tls.require_for need tls.cert_file and tls.key_file")
+	}
+	for key, list := range map[string][]string{"tls.require_from": t.RequireFrom, "tls.require_for": t.RequireFor} {
+		for _, entry := range list {
+			if entry == "" || strings.HasPrefix(entry, "@") || strings.ContainsAny(entry, "* ") {
+				return fmt.Errorf("%s: %q is not an address or a domain, write it as alice@example.com or example.com", key, entry)
+			}
+		}
+	}
+	for _, entry := range t.RequireFor {
+		isOwn := func(domain string) bool {
+			return domain == domainOf(entry) || !strings.Contains(entry, "@") && strings.HasSuffix(domain, "."+entry)
+		}
+		if !slices.ContainsFunc(c.Domains, isOwn) {
+			return fmt.Errorf("tls.require_for: %q is not in domains, add its domain there or correct it", entry)
+		}
+	}
+	return nil
+}
+
+func isTLSVersion(v string) bool { return v == "1.2" || v == "1.3" }
 
 // validateCoverage finds each domain and each mailbox that takes no mail,
 // because it has no route.
@@ -680,8 +722,11 @@ func (c *Config) validateTarget(r Route) error {
 	if r.Sender != "" && (r.Forward == "" || !isAddress(r.Sender)) {
 		return errors.New("sender must be an address, and it needs forward")
 	}
-	if r.RequireTLS != nil && r.Forward == "" && len(r.SMTP) == 0 {
-		return errors.New("require_tls needs forward or smtp")
+	if (r.RequireTLS != nil || r.MinTLSVersion != "") && r.Forward == "" && len(r.SMTP) == 0 {
+		return errors.New("require_tls and min_tls_version need forward or smtp")
+	}
+	if r.MinTLSVersion != "" && !isTLSVersion(r.MinTLSVersion) {
+		return fmt.Errorf("min_tls_version is %q, use 1.2 or 1.3", r.MinTLSVersion)
 	}
 	for _, a := range r.SMTP {
 		if !isHostPort(a) {
