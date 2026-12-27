@@ -251,6 +251,26 @@ func TestParseRequireTLSForAnIDN(t *testing.T) {
 	}
 }
 
+func TestParseBlockLists(t *testing.T) {
+	for _, key := range []string{"blocked_senders", "blocked_recipients"} {
+		c, err := Parse(strings.NewReader(minimal + "[filter]\n" + key + " = ['Spam.example', 'Bob@Example.net', 'zip', 'Bücher.example']"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(slices.Concat(c.Filter.BlockedSenders, c.Filter.BlockedRecipients), " ")
+		if got != "spam.example bob@example.net zip xn--bcher-kva.example" {
+			t.Errorf("%s: got %s", key, got)
+		}
+
+		for _, entry := range []string{"", "@spam.example", ".spam.example", "spam.example.", "*.spam.example", "*@spam.example", "u?@spam.example", "alice@", "a@b@c.example", "a b"} {
+			_, err := Parse(strings.NewReader(minimal + "[filter]\n" + key + " = ['" + entry + "']"))
+			if err == nil || !strings.Contains(err.Error(), "filter."+key) {
+				t.Errorf("%s with %q: got %v, want an error with the key", key, entry, err)
+			}
+		}
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},

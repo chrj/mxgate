@@ -366,6 +366,8 @@ func TestFilters(t *testing.T) {
 		}}, "a@example.net", good, 554, ""},
 		"blocked sender domain":      {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"net"} }}, "a@Example.net", good, 554, ""},
 		"blocked sender, no match":   {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"ample.net", "b@example.net"} }}, "a@example.net", good, 250, "clean"},
+		"blocked sender, IDN":        {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"xn--bcher-kva.example"} }}, "a@Bücher.example", good, 554, ""},
+		"blocked sender, bounce":     {options{config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"net"} }}, "", good, 250, "clean"},
 		"blocked recipient":          {options{config: func(c *config.Config) { c.Filter.BlockedRecipients = []string{"user@example.com"} }}, "a@example.net", good, 550, ""},
 		"no reverse name":            {options{dns: func(r *dnstest.Resolver) { r.PTR = nil }, config: func(c *config.Config) { c.Filter.NoReverseDNS = config.Reject }}, "a@example.net", good, 554, ""},
 		"header rule, tag":           {options{config: rule(config.Tag)}, "a@example.net", good, 250, "spam (header=Subject)"},
