@@ -356,7 +356,7 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 |---|---|---|
 | `filter.dmarc` | `reject` | `reject` obeys the policy of the domain in `From`: `p=reject` rejects, and `p=quarantine` tags. `tag` tags in both cases. |
 | `filter.spf` | `tag` | Matches the SPF result `fail`. `tag` does not apply if DMARC passes, because a forwarder breaks SPF. |
-| `filter.rbl.zones`, `filter.rbl.action` | none, `tag` | DNS blocklists for the address of the sender, for example `zen.spamhaus.org`. |
+| `filter.rbl.zones`, `filter.rbl.action` | none, `tag` | DNS blocklists for the address of the sender, for example `zen.spamhaus.org`. The log shows each connection from a listed address. |
 | `filter.no_reverse_dns` | `off` | Matches an address without a reverse name that resolves back to it. |
 | `filter.malformed` | `tag` | Matches a header that is not valid, and one without exactly one author domain. |
 | `filter.blocked_senders` | `[]` | Addresses and domains of the envelope sender to reject. A domain also matches its subdomains. |

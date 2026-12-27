@@ -163,6 +163,8 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 	result := "clean"
 	if len(s.rbl) > 0 {
 		result = "listed"
+		r.Logger.InfoContext(ctx, "the client is in a block list",
+			"session", s.id, "client_ip", s.ip, "lists", s.rbl)
 	}
 	r.Metrics.Check("rbl", start, result)
 	return ctx, nil
