@@ -479,6 +479,12 @@ sum by (upstream, operation, outcome) (rate(mxgate_upstream_duration_seconds_cou
 histogram_quantile(0.95, sum by (upstream, le) (rate(mxgate_upstream_duration_seconds_bucket{operation="message"}[5m])))
 ```
 
+### Grafana
+
+[`deploy/grafana/mxgate-dashboard.json`](deploy/grafana/mxgate-dashboard.json) is a dashboard with the results, the filters, the destinations, the checks and the encryption. Import it in Grafana under **Dashboards > New > Import**, and select your Prometheus data source at the top of the dashboard.
+
+The bars and the times cover one hour or more, so they are also useful for a domain with little mail.
+
 ## Limits
 
 - The relay is for incoming mail only. Send outgoing mail directly through your mail server.
