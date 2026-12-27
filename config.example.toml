@@ -29,10 +29,14 @@ cert_file = "/run/credentials/mxgate.service/cert.pem"
 key_file = "/run/credentials/mxgate.service/key.pem"
 min_version = "1.2" # 1.2 or 1.3
 require = false     # true refuses a sender that does not use STARTTLS
+require_from = []   # the same for some senders: addresses and domains
+require_for = []    # the same for some recipients: addresses and domains
 
 # The connections to all other mail servers.
 [outgoing]
-require_tls = true # a route or a destination can replace this value
+# A route or a destination can replace these two values.
+require_tls = true
+min_tls_version = "1.2" # 1.2 or 1.3
 connect_timeout = "15s"
 command_timeout = "1m"
 data_timeout = "5m"
