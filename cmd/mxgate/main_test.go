@@ -69,6 +69,20 @@ func get(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// refusesSoon waits until addr takes no new session. The readiness check fails a
+// moment before the listeners close.
+func refusesSoon(addr string) bool {
+	for range 100 {
+		c, err := smtp.Dial(addr)
+		if err != nil {
+			return true
+		}
+		_ = c.Close()
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}
+
 func TestRunServesAndStops(t *testing.T) {
 	addr, second, httpAddr := freeAddr(t), freeAddr(t), freeAddr(t)
 	// The relay asks this closed port for DNS, so the test needs no network.
@@ -125,9 +139,8 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 
 	for _, a := range []string{addr, second} {
-		if late, err := smtp.Dial(a); err == nil {
-			_ = late.Close()
-			t.Errorf("the relay takes a new session on %s during the stop", a)
+		if !refusesSoon(a) {
+			t.Errorf("the relay still takes new sessions on %s during the stop", a)
 		}
 	}
 

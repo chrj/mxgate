@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 
@@ -20,6 +21,9 @@ func TestLocalAddress(t *testing.T) {
 		"other family":    {"::1", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tt.local == "127.0.0.2" && runtime.GOOS != "linux" {
+				t.Skip("only Linux has all addresses of 127.0.0.0/8 by default")
+			}
 			ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
