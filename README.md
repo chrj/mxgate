@@ -436,7 +436,7 @@ CAUTION: Do not open this port to the internet. The server has no TLS and no pas
 | `mxgate_messages_total` | `action` | Messages with at least one accepted recipient, by the action of the audit log. |
 | `mxgate_message_size_bytes` | | Histogram of the size of the messages. |
 | `mxgate_message_duration_seconds` | | Histogram of the time from the end of a message to its result. The sender waits for this time. |
-| `mxgate_filter_matches_total` | `filter`, `action` | Matches of a filter: `tag`, `reject`, or `defer` for a temporary error. `filter` is the key in the configuration. A filter before the message counts each recipient. |
+| `mxgate_filter_matches_total` | `filter`, `action` | Matches of a filter: `tag`, `reject`, or `defer` for a temporary error. `filter` is the key in the configuration, such as `spf` or `tls.require`. A filter before the message counts each recipient. |
 | `mxgate_check_duration_seconds` | `check` | Histogram of the time of each check: `reverse_dns`, `rbl`, `spf`, `dkim`, `dmarc` and `rspamd`. |
 | `mxgate_check_results_total` | `check`, `result` | Results of the checks. `dkim` counts each signature. |
 | `mxgate_client_tls_total` | `version`, `cipher` | Transactions of senders, by the TLS of the session. Both labels are `none` without encryption. |
