@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/local"
+	"github.com/chrj/mxgate/internal/metrics"
 	"github.com/chrj/mxgate/internal/upstream"
 )
 
@@ -19,6 +21,7 @@ import (
 type Transaction struct {
 	targets []target
 	partial bool
+	metrics *metrics.Set
 }
 
 // Receipt is what the targets say about a message that the relay delivered.
@@ -84,10 +87,14 @@ func (t *Transaction) Partial() bool { return t.partial }
 // target can get it two times. A target that refuses the message for good does
 // not fail the transaction, because the next try has the same result.
 func (t *Transaction) Send(ctx context.Context, msg func() io.Reader) (Receipt, error) {
-	for _, target := range t.targets {
+	prepared := make([]time.Duration, len(t.targets))
+	for i, target := range t.targets {
+		start := time.Now()
 		if err := target.prepare(msg()); err != nil {
+			t.metrics.Upstream(target.name(), metrics.Message, start, err)
 			return Receipt{}, err
 		}
+		prepared[i] = time.Since(start)
 	}
 
 	replies := make([]string, len(t.targets))
@@ -95,7 +102,9 @@ func (t *Transaction) Send(ctx context.Context, msg func() io.Reader) (Receipt, 
 	taken := false
 	send := func(i int) error {
 		target := t.targets[i]
+		start := time.Now().Add(-prepared[i]) // the metric is the work for this target only
 		reply, err := target.send(ctx, msg())
+		t.metrics.Upstream(target.name(), metrics.Message, start, err)
 		if err != nil && taken && isPermanent(err) {
 			refused = append(refused, fmt.Errorf("%s: %w", target.name(), err))
 			replies[i] = "refused: " + err.Error()

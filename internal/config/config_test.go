@@ -126,6 +126,37 @@ func TestParseRoutes(t *testing.T) {
 	}
 }
 
+func TestParseHTTPListen(t *testing.T) {
+	c, err := Parse(strings.NewReader(minimal + "[http]\nlisten = ':9090'"))
+	if err != nil || c.HTTP.Listen != ":9090" {
+		t.Errorf("got %+v, %v, want the address :9090", c, err)
+	}
+}
+
+// The metrics have a series for each server, so one server needs one spelling.
+func TestParseServerNamesInLowerCase(t *testing.T) {
+	c, err := Parse(strings.NewReader(`
+		hostname = "mx.example.com"
+		domains = ["example.com"]
+		upstream.addresses = ["Mail.Example.com:25"]
+		[routes]
+		"a@example.com" = { forward = "Alice@Example.ORG" }
+		"b@example.com" = { copy = [{ smtp = ["MX.example.net:25"] }, { upstream = true }] }
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct{ got, want string }{
+		{c.Upstream.Addresses[0], "mail.example.com:25"},
+		{c.Routes["a@example.com"].Forward, "Alice@example.org"},
+		{c.Routes["b@example.com"].Copy[0].SMTP[0], "mx.example.net:25"},
+	} {
+		if v.got != v.want {
+			t.Errorf("got %q, want %q", v.got, v.want)
+		}
+	}
+}
+
 func TestRoutePatterns(t *testing.T) {
 	c := Config{Routes: map[string]Route{}}
 	for _, pattern := range []string{
@@ -205,6 +236,9 @@ func TestParseRefuses(t *testing.T) {
 		"bad format":           {minimal + "[audit]\nformat = 'xml'", "audit.format"},
 		"bad prefix":           {minimal + "[headers]\nprefix = 'Received'", "headers.prefix"},
 		"zero limit":           {minimal + "[limits]\nmax_hops = 0", "limits.max_hops"},
+		"http without a port":  {minimal + "[http]\nlisten = '127.0.0.1:'", "http.listen"},
+		"http with a colon":    {minimal + "[http]\nlisten = ':'", "http.listen"},
+		"http without a host":  {minimal + "[http]\nlisten = '9090'", "http.listen"},
 		"rate of zero":         {minimal + "[rate_limit]\nper_second = 0", "rate_limit.per_second"},
 		"rate of nan":          {minimal + "[rate_limit]\nper_second = nan", "rate_limit.per_second"},
 		"rate of inf":          {minimal + "[rate_limit]\nper_second = inf", "rate_limit.per_second"},

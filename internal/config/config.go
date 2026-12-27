@@ -59,6 +59,7 @@ type Config struct {
 	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
 	Log             Log              `toml:"log"`
 	Audit           Audit            `toml:"audit"`
+	HTTP            HTTP             `toml:"http"`
 	TLS             TLS              `toml:"tls"`
 	Upstream        Upstream         `toml:"upstream"`
 	DNS             DNS              `toml:"dns"`
@@ -94,6 +95,12 @@ type Log struct {
 type Audit struct {
 	File   string `toml:"file"`
 	Format string `toml:"format"` // text or json
+}
+
+// HTTP configures the server for the health checks and the metrics. Without an
+// address, the relay does not start it.
+type HTTP struct {
+	Listen string `toml:"listen"`
 }
 
 // TLS configures STARTTLS for the clients. Without a certificate, the relay
@@ -390,7 +397,7 @@ func Parse(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("unknown key %s, correct its name or put it under the right table", unknown[0])
 	}
 
-	for _, list := range [][]string{c.Domains, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
+	for _, list := range [][]string{c.Domains, c.Upstream.Addresses, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
 		for i := range list {
 			list[i] = strings.ToLower(list[i])
 		}
@@ -434,6 +441,9 @@ func (r *Route) normalize() error {
 	}
 	if r.Sender, err = asciiDomain(r.Sender); err != nil {
 		return fmt.Errorf("sender: %w", err)
+	}
+	for i := range r.SMTP {
+		r.SMTP[i] = strings.ToLower(r.SMTP[i])
 	}
 	for i := range r.Copy {
 		if err := r.Copy[i].normalize(); err != nil {
@@ -494,6 +504,11 @@ func (c *Config) validate() error {
 	}
 	if c.Audit.File == "" {
 		return errors.New("audit.file must be a path, or - for the standard output")
+	}
+	if c.HTTP.Listen != "" {
+		if _, port, err := net.SplitHostPort(c.HTTP.Listen); err != nil || port == "" {
+			return fmt.Errorf("http.listen is %q, use the form host:port, for example 127.0.0.1:9090", c.HTTP.Listen)
+		}
 	}
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		return errors.New("tls.cert_file and tls.key_file go together, set both or none")
@@ -621,12 +636,13 @@ func (c *Config) validateTarget(r Route) error {
 	return nil
 }
 
-// asciiDomain writes an international domain of addr in the form that DNS uses.
+// asciiDomain writes the domain of addr in lower case, and an international one
+// in the form that DNS uses.
 func asciiDomain(addr string) (string, error) {
 	at := strings.LastIndex(addr, "@")
 	domain := addr[at+1:]
 	if !strings.ContainsFunc(domain, func(r rune) bool { return r > unicode.MaxASCII }) {
-		return addr, nil
+		return addr[:at+1] + strings.ToLower(domain), nil
 	}
 	ascii, err := idna.Lookup.ToASCII(domain)
 	if err != nil {

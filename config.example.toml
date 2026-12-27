@@ -18,6 +18,11 @@ format = "text" # text or json
 file = "/var/log/mxgate/audit.jsonl" # "-" is the standard output
 format = "json"                  # text or json
 
+# The health checks /livez and /readyz, and /metrics for Prometheus. The server
+# has no password, so do not open it to the internet.
+[http]
+listen = "" # for example "127.0.0.1:9090", or empty to disable it
+
 [tls]
 # The systemd unit gives the certificate to the relay at these paths.
 cert_file = "/run/credentials/mxgate.service/cert.pem"
