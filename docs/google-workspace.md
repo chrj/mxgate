@@ -10,6 +10,13 @@ google = { smtp = ["smtp.google.com:25"] }
 "*@example.com" = { to = "google" }
 ```
 
+Google [reserves](https://support.google.com/a/answer/33389) `abuse` and `postmaster`, so a user cannot have them as an alias. The relay can send this mail to a user, and you do not need a group for it:
+
+```toml
+"abuse@example.com" = { to = "google", recipient = "alice@example.com" }
+"postmaster@example.com" = { to = "google", recipient = "alice@example.com" }
+```
+
 ## Move your mail to the relay
 
 Do these steps in this order. Mail continues to arrive during the move.

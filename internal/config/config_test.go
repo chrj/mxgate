@@ -271,6 +271,39 @@ func TestParseBlockLists(t *testing.T) {
 	}
 }
 
+func TestParseRecipient(t *testing.T) {
+	c, err := Parse(strings.NewReader(noRoutes + `
+		[destinations]
+		mail = { smtp = ["mail.example.com:25"] }
+		all = { smtp = ["mail.example.com:25"], recipient = "all@example.com" }
+		[routes]
+		"alice@example.com" = { to = "mail" }
+		"abuse@example.com" = { to = "mail", recipient = "Alice@Example.COM" }
+		"info@example.com" = { smtp = ["a.example:25"], recipient = "bob@bücher.example" }
+		"news@example.com" = { to = "all" }
+		"sales@example.com" = { to = "all", recipient = "carol@example.com" }
+		"copy@example.com" = { copy = [{ maildir = "/m" }, { to = "mail", recipient = "dave@example.com" }] }
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rcpt, want := range map[string]string{
+		"alice@example.com": "",
+		"abuse@example.com": "Alice@example.com",
+		"info@example.com":  "bob@xn--bcher-kva.example",
+		"news@example.com":  "all@example.com",
+		"sales@example.com": "carol@example.com",
+		"copy@example.com":  "dave@example.com",
+	} {
+		route, _ := c.Route(rcpt)
+		targets := route.Targets()
+		got := targets[len(targets)-1]
+		if got.Recipient != want || len(got.SMTP) != 1 {
+			t.Errorf("%s: got recipient %q at %v, want %q", rcpt, got.Recipient, got.SMTP, want)
+		}
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
@@ -362,6 +395,11 @@ func TestParseRefuses(t *testing.T) {
 		"forward to itself":    {noRoutes + "[routes]\n'a@example.com' = { forward = 'b@Example.com' }", "comes back"},
 		"forward to its IDN":   {"hostname = 'mx.example.com'\ndomains = ['xn--bcher-kva.example']\n[routes]\n'a@xn--bcher-kva.example' = { forward = 'b@bücher.example' }", "comes back"},
 		"bad IDN":              {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@xn--\u00fc.example' }", "forward"},
+		"recipient, maildir":   {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', recipient = 'b@example.com' }", "recipient"},
+		"recipient, forward":   {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@example.org', recipient = 'b@example.com' }", "recipient"},
+		"recipient, copy":      {noRoutes + "[routes]\n'a@example.com' = { copy = [{ smtp = ['a.example:25'] }], recipient = 'b@example.com' }", "recipient"},
+		"recipient, to a dir":  {noRoutes + "[destinations.d]\nmaildir = '/m'\n[routes]\n'a@example.com' = { to = 'd', recipient = 'b@example.com' }", "recipient"},
+		"bad recipient":        {noRoutes + "[routes]\n'a@example.com' = { smtp = ['a.example:25'], recipient = 'b' }", "recipient"},
 		"bad sender":           {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@example.org', sender = 'relay' }", "sender"},
 		"sender of maildir":    {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', sender = 'a@example.com' }", "sender"},
 		"TLS of maildir":       {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', require_tls = true }", "require_tls"},

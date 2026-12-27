@@ -166,6 +166,8 @@ type Route struct {
 	Sender string `toml:"sender"`
 	// SMTP holds the "host:port" of servers. The relay tries them in order.
 	SMTP []string `toml:"smtp"`
+	// Recipient replaces the recipient that a server of SMTP gets.
+	Recipient string `toml:"recipient"`
 	// RequireTLS and MinTLSVersion are for Forward and SMTP. Without them, the
 	// values of Outgoing apply.
 	RequireTLS    *bool  `toml:"require_tls"`
@@ -453,6 +455,7 @@ func (c *Config) resolve(r Route) Route {
 	}
 	d := c.Destinations[r.To]
 	d.To = r.To
+	d.Recipient = cmp.Or(r.Recipient, d.Recipient)
 	return d
 }
 
@@ -483,6 +486,9 @@ func (r *Route) normalize() error {
 	}
 	if r.Sender, err = ASCIIDomain(r.Sender); err != nil {
 		return fmt.Errorf("sender: %w", err)
+	}
+	if r.Recipient, err = ASCIIDomain(r.Recipient); err != nil {
+		return fmt.Errorf("recipient: %w", err)
 	}
 	for i := range r.SMTP {
 		r.SMTP[i] = strings.ToLower(r.SMTP[i])
@@ -749,10 +755,14 @@ func (c *Config) validateTarget(r Route) error {
 		return err == nil && ascii == domainOf(r.Forward)
 	}
 	if r.Forward != "" && slices.ContainsFunc(c.Domains, isOwn) {
-		return fmt.Errorf("forward is %q, and its domain is in domains, so the message comes back to the relay. Give this mailbox the destination of that address", r.Forward)
+		return fmt.Errorf("forward is %q, and its domain is in domains, so the message comes back to the relay. Use the destination of that address, with that address as its recipient", r.Forward)
 	}
 	if r.Sender != "" && (r.Forward == "" || !isAddress(r.Sender)) {
 		return errors.New("sender must be an address, and it needs forward")
+	}
+	hasServers := len(r.SMTP) > 0 || len(c.Destinations[r.To].SMTP) > 0
+	if r.Recipient != "" && (!hasServers || !isAddress(r.Recipient)) {
+		return errors.New("recipient must be an address, and it needs smtp, or a destination with smtp")
 	}
 	if (r.RequireTLS != nil || r.MinTLSVersion != "") && r.Forward == "" && len(r.SMTP) == 0 {
 		return errors.New("require_tls and min_tls_version need forward or smtp")

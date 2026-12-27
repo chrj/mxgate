@@ -75,6 +75,7 @@ func (r Router) Find(rcpt string) (Destination, bool) {
 			keys = append(keys, fmt.Sprintf("forward %s %s %v", strings.ToLower(message.Domain(t.Forward)), t.Sender, r.settings(t)))
 		default:
 			servers++
+			p.recipient = cmp.Or(t.Recipient, rcpt)
 			keys = append(keys, fmt.Sprintf("smtp %s %v", strings.Join(t.SMTP, " "), r.settings(t)))
 		}
 		d.parts = append(d.parts, p)

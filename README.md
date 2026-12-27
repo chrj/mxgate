@@ -210,9 +210,10 @@ A route can also have these keys:
 | Key | Description |
 |---|---|
 | `sender` | Only for `forward`: the envelope sender of the forwarded message. |
+| `recipient` | Only for `smtp`, and for `to` if that destination has `smtp`: the address that the server gets as the recipient. See [Role addresses](#role-addresses). |
 | `require_tls`, `min_tls_version` | Only for `forward` and `smtp`: replace the values of `outgoing`. |
 
-An entry in `destinations` has the same keys as a route, but not `to` and `copy`. A route with `to` has no other key.
+An entry in `destinations` has the same keys as a route, but not `to` and `copy`. A route with `to` can have only `recipient` as another key.
 
 - The filters come first, also for a mailbox with a route.
 - A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
@@ -239,6 +240,23 @@ An address can be a pattern with the syntax of file names in a shell. It always 
 - If that number is the same, the one with the most characters after the `@` wins. Then the one with fewer `*` wins, and then the last one in ASCII order.
 - A pattern never adds a domain. The relay takes mail only for `domains`.
 - If a domain has a list in [`mailboxes`](#mailboxes), a route also makes the mailboxes that it names exist, such as `alice` or `ticket-*`. `*@example.com` names no mailbox, so the relay still refuses each mailbox that is not in the list.
+
+#### Role addresses
+
+Use `recipient` to send the mail for an address to another mailbox on your mail server:
+
+```toml
+[routes]
+"alice@example.com" = { to = "mail" }
+"abuse@example.com" = { to = "mail", recipient = "alice@example.com" }
+"postmaster@example.com" = { to = "mail", recipient = "alice@example.com" }
+```
+
+The address does not need to exist on the server. The message does not change, so its `To` field still shows the address that the sender used. The audit log also has that address.
+
+`forward` cannot do this, because the MX record of your domain is the relay.
+
+The filters and `tls.require_for` use the address of the sender's `RCPT TO`, and not `recipient`.
 
 #### Copies
 
