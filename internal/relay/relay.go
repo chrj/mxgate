@@ -102,9 +102,6 @@ func (r *Relay) Install(srv *smtpd.Server) {
 		allow = middleware.IPAddressRateLimit(rl.PerSecond, rl.Burst)
 	}
 
-	if r.Config.TLS.Require {
-		srv.Use(middleware.RequireTLS())
-	}
 	srv.Use(smtpd.Middleware{
 		CheckConnection: func(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
 			return r.connect(ctx, peer, allow)
@@ -321,10 +318,14 @@ func (r *Relay) checkEnvelope(s *session, peer smtpd.Peer, rcpt string) error {
 	return nil
 }
 
-// requireTLS refuses a sender or a recipient whose mail needs encryption. It also
-// applies to a trusted client, because it is not a filter for spam.
+// requireTLS refuses mail that needs encryption. It also applies to a trusted
+// client, because it is not a filter for spam.
 func (r *Relay) requireTLS(sender, rcpt string) error {
 	reply := smtpd.Error{Code: 530, Enhanced: smtpd.EnhancedCode{5, 7, 10}}
+	if r.Config.TLS.Require {
+		reply.Message = "This server takes mail only with encryption, use STARTTLS"
+		return r.refusal("require", reply)
+	}
 	if matchesAddress(r.Config.TLS.RequireFrom, sender) || matchesAddress(r.Config.TLS.RequireFrom, withoutTag(sender)) {
 		reply.Message = "Mail from this sender needs encryption, use STARTTLS"
 		return r.refusal("require_from", reply)

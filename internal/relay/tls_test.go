@@ -34,6 +34,44 @@ func (w *world) sendPlain(from, to string) int {
 	return code(w.t, smtptest.Cmd(c, 250, "RCPT TO:<%s>", to))
 }
 
+func TestRequireTLSForAll(t *testing.T) {
+	for name, trusted := range map[string][]netip.Prefix{
+		"client":         nil,
+		"trusted client": {netip.MustParsePrefix("192.0.2.0/24")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{config: func(c *config.Config) {
+				c.TLS.Require = true
+				c.Filter.TrustedNetworks = trusted
+			}})
+			if got := w.sendPlain("a@example.net", "bob@example.com"); got != 530 {
+				t.Errorf("without TLS: got %d, want 530", got)
+			}
+			if n := len(w.upstream.Sessions()); n != 0 {
+				t.Errorf("the relay opened %d sessions with the upstream, want 0", n)
+			}
+			if got := w.send("a@example.net", "bob@example.com", good); got != 250 {
+				t.Errorf("with TLS: got %d, want 250", got)
+			}
+
+			got := w.scrape()
+			for _, want := range []string{
+				`mxgate_client_tls_total{cipher="none",version="none"} 1`,
+				`mxgate_filter_matches_total{action="reject",filter="require"} 1`,
+				`mxgate_recipients_total{action="rejected"} 1`,
+			} {
+				if !strings.Contains(got, want+"\n") {
+					t.Errorf("%s is missing in:\n%s", want, got)
+				}
+			}
+			e := w.events()
+			if len(e) != 2 || e[0].Action != "rejected" || e[0].Recipients[0] != "bob@example.com" || e[1].Action != "accepted" {
+				t.Errorf("want an event for the refused recipient and one for the message, got %+v", e)
+			}
+		})
+	}
+}
+
 func TestRequireTLSForSome(t *testing.T) {
 	for name, tt := range map[string]struct {
 		from, to string

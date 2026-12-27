@@ -311,8 +311,8 @@ require_for = ["alice@example.com"]
 ```
 
 - `require_from` holds envelope senders, and `require_for` holds recipients. Each entry is an address or a domain. A domain also matches its subdomains, and `alice@example.com` also matches `alice+news@example.com`.
-- The sender gets `530 5.7.10` at `RCPT TO`. This is a permanent error.
-- Both also apply to `filter.trusted_networks`.
+- For all three keys, the sender gets `530 5.7.10` at `RCPT TO`. This is a permanent error. The audit log has an event for each refused recipient.
+- All three keys also apply to `filter.trusted_networks`.
 - A bounce has no envelope sender, so `require_from` does not match it.
 - The relay does not check the certificate of a sender. These keys protect the content on the network, and they do not prove who the sender is.
 
