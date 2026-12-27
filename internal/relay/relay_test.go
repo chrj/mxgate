@@ -53,8 +53,8 @@ type auditLine struct {
 	UpstreamReply string       `json:"upstream_reply"`
 }
 
-// world is a relay between a client at 192.0.2.7 and a server that stands for
-// the upstream.
+// world is a relay between a client at 192.0.2.7 and the upstream, a server that
+// gets the mail without a route of its own.
 type world struct {
 	t        *testing.T
 	upstream *smtptest.Server
@@ -84,8 +84,11 @@ func newWorld(t *testing.T, o options) *world {
 	cfg, err := config.Parse(strings.NewReader(`
 		hostname = "mx.example.com"
 		domains = ["example.com"]
-		upstream.addresses = ["` + w.upstream.Addr + `"]
 		filter.rbl.zones = ["bl.example"]
+		[destinations.mail]
+		smtp = ["` + w.upstream.Addr + `"]
+		[routes]
+		"*@*" = { to = "mail" }
 	`))
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +117,7 @@ func newWorld(t *testing.T, o options) *world {
 		Rspamd:  rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()},
 		Router: route.Router{
 			Config:   cfg,
-			Dialer:   upstream.Dialer{Config: cfg.Upstream, Hello: "mx.example.com", TLSConfig: w.upstream.ClientTLSConfig()},
+			Dialer:   upstream.Dialer{Config: cfg.Outgoing, Hello: "mx.example.com", TLSConfig: w.upstream.ClientTLSConfig()},
 			Resolver: dns,
 		},
 		Audit:   audit.New(slog.NewJSONHandler(w.audit, nil)),
@@ -585,8 +588,8 @@ func TestUpstreamWithoutTLS(t *testing.T) {
 	defer plain.Close()
 	for require, want := range map[bool]int{true: 451, false: 250} {
 		w := newWorld(t, options{config: func(c *config.Config) {
-			c.Upstream.Addresses = []string{plain.Addr}
-			c.Upstream.RequireTLS = require
+			c.Routes["*@*"] = config.Route{SMTP: []string{plain.Addr}}
+			c.Outgoing.RequireTLS = require
 		}})
 		if got := w.send("a@example.net", "user@example.com", good); got != want {
 			t.Errorf("require_tls %t: got %d, want %d", require, got, want)
@@ -596,7 +599,7 @@ func TestUpstreamWithoutTLS(t *testing.T) {
 
 func TestTriesTheNextUpstream(t *testing.T) {
 	w := newWorld(t, options{config: func(c *config.Config) {
-		c.Upstream.Addresses = append([]string{"127.0.0.1:1"}, c.Upstream.Addresses...)
+		c.Routes["*@*"] = config.Route{SMTP: append([]string{"127.0.0.1:1"}, c.Routes["*@*"].SMTP...)}
 	}})
 	if got := w.send("a@example.net", "user@example.com", good); got != 250 {
 		t.Errorf("got %d, want 250", got)

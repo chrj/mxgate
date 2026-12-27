@@ -342,8 +342,8 @@ type spool struct {
 }
 
 // Ready returns an error if the relay cannot store a message. It does not ask
-// the upstream: a client already gets a temporary error if the upstream is not
-// there, and each check costs the upstream a connection.
+// the destinations: a client already gets a temporary error if a server is not
+// there, and each check costs that server a connection.
 func (r *Relay) Ready() error {
 	spool, err := newSpool(r.Config.SpoolDir)
 	if err != nil {

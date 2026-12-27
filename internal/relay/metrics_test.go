@@ -89,7 +89,7 @@ func TestMetrics(t *testing.T) {
 			`mxgate_messages_total{action="deferred"} 1`,
 		}},
 		"next upstream": {options: options{config: func(c *config.Config) {
-			c.Upstream.Addresses = append([]string{"no-port"}, c.Upstream.Addresses...)
+			c.Routes["*@*"] = config.Route{SMTP: append([]string{"no-port"}, c.Routes["*@*"].SMTP...)}
 		}}, want: []string{
 			upstreamSample("no-port", "connect", "error"),
 			upstreamSample("UPSTREAM", "message", "ok"),
@@ -115,6 +115,10 @@ func TestMetrics(t *testing.T) {
 
 		"other domain": {to: "user@example.net", want: []string{
 			`mxgate_filter_matches_total{action="reject",filter="domains"} 1`,
+			`mxgate_recipients_total{action="rejected"} 1`,
+		}, not: []string{"mxgate_upstream_duration_seconds"}},
+		"no route": {options: options{config: func(c *config.Config) { delete(c.Routes, "*@*") }}, want: []string{
+			`mxgate_filter_matches_total{action="reject",filter="routes"} 1`,
 			`mxgate_recipients_total{action="rejected"} 1`,
 		}, not: []string{"mxgate_upstream_duration_seconds"}},
 		"blocked network": {options: options{config: filter(func(f *config.Filter) {

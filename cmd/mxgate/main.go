@@ -50,7 +50,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mxgate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", "/etc/mxgate/config.toml", "path of the configuration file")
-	checkOnly := fs.Bool("check", false, "check the configuration, the TLS session with each upstream, the routes, and rspamd if it is on, then stop")
+	checkOnly := fs.Bool("check", false, "check the configuration, each destination with its TLS session, and rspamd if it is on, then stop")
 	showVersion := fs.Bool("version", false, "print the version, then stop")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	dns := resolver(cfg.DNS)
-	router := route.Router{Config: cfg, Dialer: upstream.Dialer{Config: cfg.Upstream, Hello: cfg.Hostname}, Resolver: dns}
+	router := route.Router{Config: cfg, Dialer: upstream.Dialer{Config: cfg.Outgoing, Hello: cfg.Hostname}, Resolver: dns}
 	scanner := rspamd.Client{URL: cfg.Filter.Rspamd.URL, Timeout: cfg.Filter.Rspamd.Timeout.D()}
 
 	if *checkOnly {
@@ -130,7 +130,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
 	}
 	logger.Info("the relay started", "version", version, "listen", ln.Addr().String(),
-		"hostname", cfg.Hostname, "domains", cfg.Domains, "upstreams", cfg.Upstream.Addresses)
+		"hostname", cfg.Hostname, "domains", cfg.Domains, "routes", len(cfg.Routes))
 
 	var stopping atomic.Bool
 	if cfg.HTTP.Listen != "" {

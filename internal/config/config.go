@@ -50,18 +50,20 @@ type Config struct {
 	Greeting string   `toml:"greeting"`
 	Domains  []string `toml:"domains"`
 	// Mailboxes holds the local parts of the addresses that exist, by domain.
-	// The upstream decides for a domain without an entry.
+	// For a domain without an entry, the routes and their servers decide.
 	Mailboxes map[string][]string `toml:"mailboxes"`
-	// Routes holds the destination of each mailbox that does not go to the
-	// upstream, by address. An address can be a pattern of path.Match.
-	Routes          map[string]Route `toml:"routes"`
+	// Routes holds the destination of each mailbox, by address. An address can
+	// be a pattern of path.Match. A mailbox without a route does not exist.
+	Routes map[string]Route `toml:"routes"`
+	// Destinations holds the routes that To can name. Parse puts them in Routes.
+	Destinations    map[string]Route `toml:"destinations"`
 	SpoolDir        string           `toml:"spool_dir"`
 	ShutdownTimeout Duration         `toml:"shutdown_timeout"`
 	Log             Log              `toml:"log"`
 	Audit           Audit            `toml:"audit"`
 	HTTP            HTTP             `toml:"http"`
 	TLS             TLS              `toml:"tls"`
-	Upstream        Upstream         `toml:"upstream"`
+	Outgoing        Outgoing         `toml:"outgoing"`
 	DNS             DNS              `toml:"dns"`
 	Limits          Limits           `toml:"limits"`
 	RateLimit       RateLimit        `toml:"rate_limit"`
@@ -121,25 +123,25 @@ func (t TLS) Version() uint16 {
 	return tls.VersionTLS12
 }
 
-// Upstream configures the connection to the mail server that gets the messages.
-type Upstream struct {
-	// Addresses have the form "host:port". The relay tries them in order.
-	Addresses []string `toml:"addresses"`
-	// RequireTLS refuses an upstream that does not offer STARTTLS. The relay
-	// always checks the certificate of an upstream that offers it.
+// Outgoing configures the connections to all other mail servers.
+type Outgoing struct {
+	// RequireTLS refuses a server that does not offer STARTTLS. The relay always
+	// checks the certificate of a server that offers it. A route can replace
+	// this value.
 	RequireTLS     bool     `toml:"require_tls"`
 	ConnectTimeout Duration `toml:"connect_timeout"`
 	CommandTimeout Duration `toml:"command_timeout"`
 	DataTimeout    Duration `toml:"data_timeout"`
 }
 
-// Route is the destination of a mailbox. Exactly one of Copy, Upstream,
-// Maildir, Command, Forward and SMTP is set.
+// Route is the destination of a mailbox. Exactly one of Copy, To, Maildir,
+// Command, Forward and SMTP is set.
 type Route struct {
 	// Copy holds the routes that each get the message.
 	Copy []Route `toml:"copy"`
-	// Upstream sends the message to the upstream.
-	Upstream bool `toml:"upstream"`
+	// To is the name of a destination. After Parse, the route also holds the
+	// values of that destination.
+	To string `toml:"to"`
 	// Maildir is the path of a Maildir on this host.
 	Maildir string `toml:"maildir"`
 	// Command is a program with its arguments. It reads the message from its
@@ -154,7 +156,7 @@ type Route struct {
 	// SMTP holds the "host:port" of servers. The relay tries them in order.
 	SMTP []string `toml:"smtp"`
 	// RequireTLS is for Forward and SMTP. Without it, the value of the
-	// upstream applies.
+	// Outgoing applies.
 	RequireTLS *bool `toml:"require_tls"`
 }
 
@@ -346,7 +348,7 @@ func defaults() *Config {
 		Log:             Log{Level: slog.LevelInfo, Format: "text"},
 		Audit:           Audit{File: "-", Format: "json"},
 		TLS:             TLS{MinVersion: "1.2"},
-		Upstream: Upstream{
+		Outgoing: Outgoing{
 			RequireTLS:     true,
 			ConnectTimeout: Duration(15 * time.Second),
 			CommandTimeout: Duration(time.Minute),
@@ -397,7 +399,7 @@ func Parse(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("unknown key %s, correct its name or put it under the right table", unknown[0])
 	}
 
-	for _, list := range [][]string{c.Domains, c.Upstream.Addresses, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
+	for _, list := range [][]string{c.Domains, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
 		for i := range list {
 			list[i] = strings.ToLower(list[i])
 		}
@@ -408,10 +410,32 @@ func Parse(r io.Reader) (*Config, error) {
 	if c.Routes, err = normalRoutes(c.Routes); err != nil {
 		return nil, err
 	}
+	for name, d := range c.Destinations {
+		if err := d.normalize(); err != nil {
+			return nil, fmt.Errorf("destinations.%s: %w", name, err)
+		}
+		c.Destinations[name] = d
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
+	for addr, route := range c.Routes {
+		for i := range route.Copy {
+			route.Copy[i] = c.resolve(route.Copy[i])
+		}
+		c.Routes[addr] = c.resolve(route)
+	}
 	return c, nil
+}
+
+// resolve puts the values of the destination that r names in r.
+func (c *Config) resolve(r Route) Route {
+	if r.To == "" {
+		return r
+	}
+	d := c.Destinations[r.To]
+	d.To = r.To
+	return d
 }
 
 // normalRoutes gives each address and each path the form that the relay
@@ -464,7 +488,7 @@ func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
 			out[domain] = append(out[domain], strings.ToLower(name))
 		}
 		if len(names) == 0 {
-			return nil, fmt.Errorf("mailboxes: %q has no mailbox, add one, or remove the domain from the table to let the upstream decide", domain)
+			return nil, fmt.Errorf("mailboxes: %q has no mailbox, add one, or remove the domain from the table", domain)
 		}
 	}
 	return out, nil
@@ -475,7 +499,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("hostname %q must be the full name of the MX host, for example mx.example.com", c.Hostname)
 	}
 	if len(c.Domains) == 0 {
-		return errors.New("domains must hold at least one domain that the upstream receives mail for")
+		return errors.New("domains must hold at least one domain to take mail for")
 	}
 	for _, d := range c.Domains {
 		if d == "" || strings.ContainsAny(d, "@ ") {
@@ -492,10 +516,24 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	for name, d := range c.Destinations {
+		if name == "" {
+			return errors.New("destinations: a name is empty, write one that a route can use in to")
+		}
+		if len(d.Copy) > 0 || d.To != "" {
+			return fmt.Errorf("destinations.%s: use copy and to only in routes", name)
+		}
+		if err := c.validateTarget(d); err != nil {
+			return fmt.Errorf("destinations.%s: %w", name, err)
+		}
+	}
 	for addr, route := range c.Routes {
 		if err := c.validateRoute(addr, route); err != nil {
 			return fmt.Errorf("routes: %q: %w", addr, err)
 		}
+	}
+	if err := c.validateCoverage(); err != nil {
+		return err
 	}
 	for key, format := range map[string]string{"log.format": c.Log.Format, "audit.format": c.Audit.Format} {
 		if format != "text" && format != "json" {
@@ -519,14 +557,6 @@ func (c *Config) validate() error {
 	if c.TLS.MinVersion != "1.2" && c.TLS.MinVersion != "1.3" {
 		return fmt.Errorf("tls.min_version is %q, use 1.2 or 1.3", c.TLS.MinVersion)
 	}
-	if len(c.Upstream.Addresses) == 0 {
-		return errors.New("upstream.addresses must hold at least one address, for example mail.example.com:25")
-	}
-	for _, u := range c.Upstream.Addresses {
-		if !isHostPort(u) {
-			return fmt.Errorf("upstream.addresses: %q must have the form host:port", u)
-		}
-	}
 	if c.DNS.Server != "" && !isHostPort(c.DNS.Server) {
 		return fmt.Errorf("dns.server: %q must have the form host:port", c.DNS.Server)
 	}
@@ -546,9 +576,9 @@ func (c *Config) validate() error {
 		value int64
 	}{
 		{"shutdown_timeout", int64(c.ShutdownTimeout)},
-		{"upstream.connect_timeout", int64(c.Upstream.ConnectTimeout)},
-		{"upstream.command_timeout", int64(c.Upstream.CommandTimeout)},
-		{"upstream.data_timeout", int64(c.Upstream.DataTimeout)},
+		{"outgoing.connect_timeout", int64(c.Outgoing.ConnectTimeout)},
+		{"outgoing.command_timeout", int64(c.Outgoing.CommandTimeout)},
+		{"outgoing.data_timeout", int64(c.Outgoing.DataTimeout)},
 		{"dns.timeout", int64(c.DNS.Timeout)},
 		{"limits.max_connections", int64(l.MaxConnections)},
 		{"limits.max_recipients", int64(l.MaxRecipients)},
@@ -567,6 +597,28 @@ func (c *Config) validate() error {
 		}
 	}
 	return c.Filter.validate()
+}
+
+// validateCoverage finds each domain and each mailbox that takes no mail,
+// because it has no route.
+func (c *Config) validateCoverage() error {
+	for _, domain := range c.Domains {
+		hasRoute := false
+		for addr := range c.Routes {
+			hasRoute = hasRoute || matches(domainOf(addr), domain)
+		}
+		if !hasRoute {
+			return fmt.Errorf("domains: %q has no route, add one to routes, for example %q = { smtp = [\"mail.example.com:25\"] }", domain, "*@"+domain)
+		}
+	}
+	for domain, names := range c.Mailboxes {
+		for _, name := range names {
+			if _, ok := c.Route(name + "@" + domain); !ok {
+				return fmt.Errorf("mailboxes: %q of %s has no route, add one to routes", name, domain)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Config) validateRoute(addr string, r Route) error {
@@ -597,13 +649,16 @@ func (c *Config) validateRoute(addr string, r Route) error {
 
 func (c *Config) validateTarget(r Route) error {
 	set := 0
-	for _, isSet := range []bool{len(r.Copy) > 0, r.Upstream, r.Maildir != "", len(r.Command) > 0, r.Forward != "", len(r.SMTP) > 0} {
+	for _, isSet := range []bool{len(r.Copy) > 0, r.To != "", r.Maildir != "", len(r.Command) > 0, r.Forward != "", len(r.SMTP) > 0} {
 		if isSet {
 			set++
 		}
 	}
 	if set != 1 {
-		return errors.New("set exactly one of copy, upstream, maildir, command, forward and smtp")
+		return errors.New("set exactly one of copy, to, maildir, command, forward and smtp")
+	}
+	if _, ok := c.Destinations[r.To]; r.To != "" && !ok {
+		return fmt.Errorf("to is %q, and destinations holds no such name", r.To)
 	}
 
 	if r.Maildir != "" && !filepath.IsAbs(r.Maildir) {

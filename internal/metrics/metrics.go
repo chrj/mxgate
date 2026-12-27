@@ -36,7 +36,7 @@ const (
 // actions holds the actions of the audit log.
 var actions = []string{"accepted", "rejected", "deferred", "failed", "aborted"}
 
-// The last bucket for a time is upstream.data_timeout by default.
+// The last bucket for a time is outgoing.data_timeout by default.
 var (
 	seconds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300}
 	sizes   = []float64{1 << 10, 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20}

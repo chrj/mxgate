@@ -16,9 +16,10 @@ import (
 	"github.com/chrj/mxgate/internal/metrics"
 )
 
-// Dialer opens transactions with the first server that takes one.
+// Dialer opens transactions with the first of Addresses that takes one.
 type Dialer struct {
-	Config config.Upstream
+	Config    config.Outgoing
+	Addresses []string // each has the form "host:port"
 	// Hello is the name that the relay gives in EHLO.
 	Hello string
 	// TLSConfig is the base for the TLS configuration of each connection. If
@@ -34,7 +35,7 @@ type Dialer struct {
 type Transaction struct {
 	// Addr is the server that took the transaction.
 	Addr    string
-	cfg     config.Upstream
+	cfg     config.Outgoing
 	conn    net.Conn
 	client  *smtp.Client
 	metrics *metrics.Set
@@ -45,7 +46,7 @@ type Transaction struct {
 // of a server as a *textproto.Error.
 func (d Dialer) Begin(ctx context.Context, sender string) (*Transaction, error) {
 	var errs []error
-	for _, addr := range d.Config.Addresses {
+	for _, addr := range d.Addresses {
 		start := time.Now()
 		t, err := d.connect(ctx, addr)
 		d.Metrics.Upstream(addr, metrics.Connect, start, err)
@@ -74,7 +75,7 @@ func (d Dialer) Begin(ctx context.Context, sender string) (*Transaction, error) 
 // each address that did not give a secure session.
 func (d Dialer) Probe(ctx context.Context) error {
 	var errs []error
-	for _, addr := range d.Config.Addresses {
+	for _, addr := range d.Addresses {
 		t, err := d.connect(ctx, addr)
 		if err != nil {
 			errs = append(errs, err)
@@ -91,7 +92,7 @@ func (d Dialer) Probe(ctx context.Context) error {
 func (d Dialer) connect(ctx context.Context, addr string) (*Transaction, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("read the upstream address %q: %w", addr, err)
+		return nil, fmt.Errorf("read the address %q: %w", addr, err)
 	}
 
 	dial := d.DialContext
