@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/smtp"
 	"net/textproto"
 	"time"
@@ -98,7 +99,11 @@ func (d Dialer) connect(ctx context.Context, addr string) (*Transaction, error) 
 
 	dial := d.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: d.Config.ConnectTimeout.D()}).DialContext
+		dialer := &net.Dialer{Timeout: d.Config.ConnectTimeout.D()}
+		if local := d.Config.LocalAddress; local.IsValid() {
+			dialer.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(local, 0))
+		}
+		dial = dialer.DialContext
 	}
 	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
