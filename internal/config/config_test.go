@@ -24,7 +24,7 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":25" || c.Limits.MaxMessageBytes != 52428800 {
+	if !slices.Equal(c.Listen, []string{":25"}) || c.Outgoing.LocalAddress.IsValid() || c.Limits.MaxMessageBytes != 52428800 {
 		t.Errorf("wrong defaults: %+v", c)
 	}
 	if c.Filter.Rspamd.Action != "off" || c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Outgoing.RequireTLS {
@@ -304,6 +304,16 @@ func TestParseRecipient(t *testing.T) {
 	}
 }
 
+func TestParseAddresses(t *testing.T) {
+	c, err := Parse(strings.NewReader("listen = ['192.0.2.1:25', '[2001:db8::25]:25']\n" + minimal + "[outgoing]\nlocal_address = '2001:db8::25'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Listen, []string{"192.0.2.1:25", "[2001:db8::25]:25"}) || c.Outgoing.LocalAddress.String() != "2001:db8::25" {
+		t.Errorf("got %v and %s", c.Listen, c.Outgoing.LocalAddress)
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
@@ -400,6 +410,11 @@ func TestParseRefuses(t *testing.T) {
 		"recipient, copy":      {noRoutes + "[routes]\n'a@example.com' = { copy = [{ smtp = ['a.example:25'] }], recipient = 'b@example.com' }", "recipient"},
 		"recipient, to a dir":  {noRoutes + "[destinations.d]\nmaildir = '/m'\n[routes]\n'a@example.com' = { to = 'd', recipient = 'b@example.com' }", "recipient"},
 		"bad recipient":        {noRoutes + "[routes]\n'a@example.com' = { smtp = ['a.example:25'], recipient = 'b' }", "recipient"},
+		"listen is a string":   {"listen = ':25'\n" + minimal, "listen"},
+		"listen on nothing":    {"listen = []\n" + minimal, "listen"},
+		"listen, no port":      {"listen = ['192.0.2.1']\n" + minimal, "listen"},
+		"listen, no brackets":  {"listen = ['2001:db8::25:25']\n" + minimal, "listen"},
+		"bad local address":    {minimal + "[outgoing]\nlocal_address = '192.0.2.1:25'", "outgoing.local_address"},
 		"bad sender":           {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@example.org', sender = 'relay' }", "sender"},
 		"sender of maildir":    {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', sender = 'a@example.com' }", "sender"},
 		"TLS of maildir":       {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', require_tls = true }", "require_tls"},

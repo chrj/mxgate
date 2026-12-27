@@ -1,7 +1,7 @@
 # The README describes each key. Only hostname, domains and a route for each
 # domain are required. The other values here are examples or defaults.
 
-listen = ":25"
+listen = [":25"] # or addresses such as "192.0.2.1:25" and "[2001:db8::1]:25"
 hostname = "mx.example.com"
 greeting = "mx.example.com ESMTP ready."
 # The relay takes mail for these domains only. A subdomain needs its own entry.
@@ -37,6 +37,7 @@ require_for = []    # the same for some recipients: addresses and domains
 # A route or a destination can replace these two values.
 require_tls = true
 min_tls_version = "1.2" # 1.2 or 1.3
+# local_address = "2001:db8::1" # the address of this host to send from
 connect_timeout = "15s"
 command_timeout = "1m"
 data_timeout = "5m"

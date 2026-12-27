@@ -41,7 +41,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
 
 ## Requirements
 
-- A host with a static public IP address and a reverse DNS name.
+- A host with a static public IP address and a reverse DNS name. If the relay sends over IPv6, that address also needs one, or servers such as Gmail can refuse the mail. `outgoing.local_address` selects the address.
 - Port 25 open for incoming connections, and for outgoing connections if the upstream uses it. Many hosting providers block outgoing connections to port 25.
 - A TLS certificate for the name of the host.
 - Administrator access to the upstream, and to the DNS of the domain.
@@ -114,7 +114,7 @@ max_hops = 50
 
 | Key | Default | Description |
 |---|---|---|
-| `listen` | `:25` | Address to listen on. |
+| `listen` | `[":25"]` | Addresses to listen on, such as `192.0.2.1:25` and `[2001:db8::1]:25`. `:25` is each address of the host. |
 | `hostname` | | Name of the MX host. The greeting, EHLO and the added fields use it. |
 | `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
 | `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
@@ -134,6 +134,7 @@ max_hops = 50
 | `tls.require_from`, `tls.require_for` | `[]` | Refuse some mail without STARTTLS. See [Encryption](#encryption). |
 | `outgoing.require_tls` | `true` | Refuse a server without STARTTLS. A route can replace this value. The relay always validates the certificate if there is one. |
 | `outgoing.min_tls_version` | `1.2` | `1.2` or `1.3`, for a server that offers STARTTLS. A route can replace this value. |
+| `outgoing.local_address` | system default | The address of this host to send from. The relay then reaches only servers with an address of the same family, IPv4 or IPv6. |
 | `outgoing.connect_timeout` | `15s` | Time for a connection to a server. |
 | `outgoing.command_timeout` | `1m` | Time for each command. |
 | `outgoing.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. It is also the time that a `command` of `routes` can run. |

@@ -69,10 +69,24 @@ func get(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// refusesSoon waits until addr takes no new session. The readiness check fails a
+// moment before the listeners close.
+func refusesSoon(addr string) bool {
+	for range 100 {
+		c, err := smtp.Dial(addr)
+		if err != nil {
+			return true
+		}
+		_ = c.Close()
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}
+
 func TestRunServesAndStops(t *testing.T) {
-	addr, httpAddr := freeAddr(t), freeAddr(t)
+	addr, second, httpAddr := freeAddr(t), freeAddr(t), freeAddr(t)
 	// The relay asks this closed port for DNS, so the test needs no network.
-	path := writeConfig(t, "listen = '"+addr+"'\n"+minimal+"[dns]\nserver = '127.0.0.1:1'\ntimeout = '100ms'\n[http]\nlisten = '"+httpAddr+"'")
+	path := writeConfig(t, "listen = ['"+second+"', '"+addr+"']\n"+minimal+"[dns]\nserver = '127.0.0.1:1'\ntimeout = '100ms'\n[http]\nlisten = '"+httpAddr+"'")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -92,6 +106,13 @@ func TestRunServesAndStops(t *testing.T) {
 		t.Fatalf("the relay does not answer: %v, %v", err, <-done)
 	}
 	if err := c.Hello("client.example.net"); err != nil {
+		t.Error(err)
+	}
+	other, err := smtp.Dial(second)
+	if err != nil {
+		t.Fatalf("the relay does not answer on its second address: %v", err)
+	}
+	if err := other.Quit(); err != nil {
 		t.Error(err)
 	}
 	if code, body := get(t, "http://"+httpAddr+"/readyz"); code != 200 {
@@ -115,6 +136,12 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 	if code, _ := get(t, "http://"+httpAddr+"/livez"); code != 200 {
 		t.Errorf("/livez during the stop: got %d, want 200", code)
+	}
+
+	for _, a := range []string{addr, second} {
+		if !refusesSoon(a) {
+			t.Errorf("the relay still takes new sessions on %s during the stop", a)
+		}
 	}
 
 	if err := c.Quit(); err != nil {
