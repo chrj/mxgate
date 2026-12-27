@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/textproto"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -751,5 +752,45 @@ func TestClientErrorJoinsTheLinesOfTheUpstream(t *testing.T) {
 	want := smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The account does not exist. Try again, see https://example.com x1 - gsmtp"}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestLogsAListedClientWithoutMail(t *testing.T) {
+	for name, tt := range map[string]struct {
+		dns  func(*dnstest.Resolver)
+		want []string
+	}{
+		"listed": {func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} }, []string{"bl.example"}},
+		"clean":  {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{dns: tt.dns})
+			var log bytes.Buffer
+			w.app.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+			if err := w.relay.Dial().Quit(); err != nil {
+				t.Fatal(err)
+			}
+			w.relay.Close()
+
+			var line struct {
+				Msg      string
+				Session  string
+				ClientIP string `json:"client_ip"`
+				Lists    []string
+			}
+			if tt.want == nil {
+				if log.Len() > 0 {
+					t.Errorf("got the log %s, want none", log.String())
+				}
+				return
+			}
+			if err := json.Unmarshal(log.Bytes(), &line); err != nil {
+				t.Fatalf("got the log %q, want one line: %v", log.String(), err)
+			}
+			if line.Msg != "the client is in a block list" || line.Session == "" || line.ClientIP != "192.0.2.7" || !slices.Equal(line.Lists, tt.want) {
+				t.Errorf("wrong log line: %+v", line)
+			}
+		})
 	}
 }
