@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +99,33 @@ func TestRemoteRoutes(t *testing.T) {
 				t.Errorf("wrong audit events: %+v", e)
 			}
 		})
+	}
+}
+
+func TestRecipientOfARoute(t *testing.T) {
+	other := newOther(t)
+	server := config.Route{SMTP: []string{"mx.example.org:25"}}
+	role := server
+	role.Recipient = "alice@example.com"
+	w := newWorld(t, routes(map[string]config.Route{"alice@example.com": server, "abuse@example.com": role}))
+	w.connect(other)
+
+	for _, to := range []string{"abuse@example.com", "Abuse+spam@example.com", "alice@example.com"} {
+		if got := w.send("a@example.net", to, good); got != 250 {
+			t.Errorf("%s: got %d, want 250", to, got)
+		}
+	}
+	mails := other.mail.Messages()
+	if len(mails) != 3 {
+		t.Fatalf("got %d messages, want 3", len(mails))
+	}
+	for _, m := range mails {
+		if m.Sender != "a@example.net" || !slices.Equal(m.Recipients, []string{"alice@example.com"}) {
+			t.Errorf("the server got a message from %s for %v, want one from a@example.net for alice@example.com", m.Sender, m.Recipients)
+		}
+	}
+	if e := w.events(); len(e) != 3 || e[0].Recipients[0] != "abuse@example.com" {
+		t.Errorf("want events with the address that the sender used, got %+v", e)
 	}
 }
 
