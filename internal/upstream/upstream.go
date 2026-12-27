@@ -133,11 +133,11 @@ func (d Dialer) handshake(client *smtp.Client, host string) error {
 		return nil
 	}
 
-	cfg := &tls.Config{}
+	cfg := &tls.Config{MinVersion: d.Config.Version()}
 	if d.TLSConfig != nil {
 		cfg = d.TLSConfig.Clone()
+		cfg.MinVersion = d.Config.Version()
 	}
-	cfg.MinVersion = d.Config.Version()
 	if cfg.ServerName == "" {
 		cfg.ServerName = host
 	}
