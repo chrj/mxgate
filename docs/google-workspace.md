@@ -1,10 +1,13 @@
 # mxgate in front of Google Workspace
 
-First install the relay with the steps in the [README](../README.md#installation). Use this upstream:
+First install the relay with the steps in the [README](../README.md#installation). Send the mail of each domain to Google:
 
 ```toml
-[upstream]
-addresses = ["smtp.google.com:25"]
+[destinations]
+google = { smtp = ["smtp.google.com:25"] }
+
+[routes]
+"*@example.com" = { to = "google" }
 ```
 
 ## Move your mail to the relay

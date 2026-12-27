@@ -11,7 +11,7 @@ flowchart LR
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit, and a content scan with [rspamd](https://rspamd.com).
 - Each filter can reject a message, tag it as spam, or be off.
-- Each mailbox can have its own destination: a Maildir, a program, another address, or another server.
+- Each domain and each mailbox can have its own destination: a mail server, a Maildir, a program, or another address.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - Health checks and metrics for Prometheus.
 - One static binary and one TOML file. There is no database and no queue.
@@ -45,7 +45,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
 - Port 25 open for incoming connections, and for outgoing connections if the upstream uses it. Many hosting providers block outgoing connections to port 25.
 - A TLS certificate for the name of the host.
 - Administrator access to the upstream, and to the DNS of the domain.
-- An upstream that offers STARTTLS with a valid certificate. `upstream.require_tls` can permit an upstream without STARTTLS.
+- An upstream that offers STARTTLS with a valid certificate. `outgoing.require_tls` can permit an upstream without STARTTLS.
 
 ## Installation
 
@@ -56,7 +56,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
    sudo install "$(go env GOPATH)/bin/mxgate" /usr/local/bin/
    ```
 
-2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting`, `domains` and `upstream.addresses`.
+2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting`, `domains`, `destinations` and `routes`.
 3. Copy `deploy/mxgate.service` to `/etc/systemd/system/`. Set the two certificate paths.
 4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/mxgate`.
 5. Start the relay.
@@ -66,7 +66,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
    sudo systemctl enable --now mxgate
    ```
 
-6. Make sure that the host can reach the upstream and each destination of `routes`. Do this while the service runs, because systemd gives the certificate only to a running service.
+6. Make sure that the host can reach each destination. Do this while the service runs, because systemd gives the certificate only to a running service.
 
    ```sh
    sudo mxgate -check
@@ -97,17 +97,19 @@ The default configuration rejects only mail that fails DMARC with `p=reject`. Th
 
 ## Configuration
 
-The configuration is one [TOML](https://toml.io) file. The default path is `/etc/mxgate/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname`, `domains` and `upstream.addresses` are required. A duration is a string, such as `"30s"` or `"5m"`.
+The configuration is one [TOML](https://toml.io) file. The default path is `/etc/mxgate/config.toml`, and `-config` gives another one. An unknown key is an error. Only `hostname`, `domains` and a route for each domain are required. A duration is a string, such as `"30s"` or `"5m"`.
 
 `limits.max_hops` in this table is the key `max_hops` under `[limits]`. Put the keys without a dot, such as `hostname`, before the first table:
 
 ```toml
 hostname = "mx.example.com"
 domains = ["example.com"]
-upstream.addresses = ["mail.example.com:25"]
 
 [limits]
 max_hops = 50
+
+[routes]
+"*@example.com" = { smtp = ["mail.example.com:25"] }
 ```
 
 | Key | Default | Description |
@@ -117,7 +119,8 @@ max_hops = 50
 | `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
 | `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
 | `mailboxes` | | The mailboxes of a domain. See [Mailboxes](#mailboxes). |
-| `routes` | | Mailboxes that do not go to the upstream. See [Routes](#routes). |
+| `routes` | | The destination of each mailbox. See [Routes](#routes). |
+| `destinations` | | Names for destinations. See [Routes](#routes). |
 | `spool_dir` | system default | Directory for the message that is in transfer. |
 | `shutdown_timeout` | `30s` | Time that open sessions get at a stop. |
 | `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
@@ -128,11 +131,10 @@ max_hops = 50
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
-| `upstream.addresses` | | Mail servers that get the messages, as `host:port`. The relay tries them in order. The other `upstream` keys also apply to the servers of `routes`. |
-| `upstream.require_tls` | `true` | Refuse an upstream without STARTTLS. The relay always validates the certificate if there is one. |
-| `upstream.connect_timeout` | `15s` | Time for a connection. |
-| `upstream.command_timeout` | `1m` | Time for each command. |
-| `upstream.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. It is also the time that a `command` of `routes` can run. |
+| `outgoing.require_tls` | `true` | Refuse a server without STARTTLS. A route can replace this value. The relay always validates the certificate if there is one. |
+| `outgoing.connect_timeout` | `15s` | Time for a connection to a server. |
+| `outgoing.command_timeout` | `1m` | Time for each command. |
+| `outgoing.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. It is also the time that a `command` of `routes` can run. |
 | `dns.server` | system default | `host:port` of a resolver. |
 | `dns.timeout` | `10s` | Time for each check, with all of its lookups. |
 | `limits.max_connections` | `100` | Open connections. |
@@ -152,7 +154,7 @@ max_hops = 50
 
 ### Mailboxes
 
-The relay asks the upstream about each recipient, and the sender gets the answer. The relay can also refuse unknown mailboxes itself, without a connection to the upstream. Give it the mailboxes of a domain:
+A route such as `*@example.com` takes each mailbox of the domain. The relay then asks the upstream about each recipient, and the sender gets the answer. The relay can also refuse unknown mailboxes itself, without a connection to the upstream. Give it the mailboxes of the domain:
 
 ```toml
 [mailboxes]
@@ -161,8 +163,9 @@ The relay asks the upstream about each recipient, and the sender gets the answer
 
 - Put the domain in quotes, and write only the part before the `@`.
 - List each user, alias and group that takes mail. The relay refuses each other one with `550 5.1.1`, also from `filter.trusted_networks`.
-- `alice` also takes mail for `alice+news`. `postmaster` always takes mail.
+- `alice` also takes mail for `alice+news`. `postmaster` does not need an entry.
 - For a domain without an entry, the upstream decides.
+- An entry does not replace a route. Each mailbox in the list needs a route that matches it.
 
 The upstream still gives its answer to each mailbox that the relay takes.
 
@@ -170,35 +173,49 @@ Some servers accept each recipient and send a bounce later. Behind the relay, su
 
 ### Routes
 
-A mailbox goes to the upstream if it has no route. Each route has exactly one destination, and `copy` gives the message to more than one:
+A route gives a mailbox its destination. Each domain in `domains` needs at least one route. The relay refuses a mailbox without a route with `550 5.1.1`.
 
 ```toml
+[destinations]
+mail = { smtp = ["mail.example.com:25"] }
+
 [routes]
+"*@example.com" = { to = "mail" }
 "alice@example.com" = { maildir = "/var/mail/alice" }
 "tickets@example.com" = { command = ["/usr/local/bin/new-ticket", "--queue", "support"] }
 "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 "sales@example.com" = { smtp = ["mail.example.net:25"] }
 "*@example.net" = { maildir = "/var/mail/example.net" }
 "carol@example.com" = { copy = [
-  { upstream = true },
+  { to = "mail" },
   { maildir = "/var/mail/carol" },
 ] }
 ```
+
+Each route has exactly one of these keys:
 
 | Key | Destination |
 |---|---|
 | `maildir` | A Maildir on this host. The relay makes the last directory of the path, but not its parent. |
 | `command` | A program on this host. It gets the message on its standard input. |
 | `forward` | Another address. The relay sends the message to the MX hosts of its domain. |
-| `smtp` | Other mail servers, as `host:port`. The relay tries them in order, and the address of the recipient stays the same. |
-| `upstream` | `true` sends the message to the upstream. Use it in a `copy`, or for a mailbox that a pattern must leave out. |
+| `smtp` | Mail servers, as `host:port`. The relay tries them in order, and the address of the recipient stays the same. |
+| `to` | The name of an entry in `destinations`. Use it for a destination of more than one route. |
 | `copy` | A list of routes that each get the message. See [Copies](#copies). |
+
+A route can also have these keys:
+
+| Key | Description |
+|---|---|
 | `sender` | Only for `forward`: the envelope sender of the forwarded message. |
-| `require_tls` | Only for `forward` and `smtp`: replaces `upstream.require_tls`. |
+| `require_tls` | Only for `forward` and `smtp`: replaces `outgoing.require_tls`. |
+
+An entry in `destinations` has the same keys as a route, but not `to` and `copy`. A route with `to` has no other key.
 
 - The filters come first, also for a mailbox with a route.
 - A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
-- The upstream does not see mail for another destination, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
+- RFC 5321 requires that each domain takes mail for `postmaster`. If a domain has no route such as `*@example.com`, add a route for `postmaster@example.com`, or for `postmaster@*`.
+- A mail server does not see mail for another destination, so its spam filter has no effect on it. A mail program or a script can read the verdict in the field `X-MXGate-Verdict`.
 
 #### Patterns
 
@@ -414,7 +431,6 @@ histogram_quantile(0.95, sum by (upstream, le) (rate(mxgate_upstream_duration_se
 
 - The relay is for incoming mail only. Send outgoing mail directly through your mail server.
 - The relay does not offer `BINARYMIME`, because it sends each message to the upstream with `DATA`. A sender then sends the message in another form.
-- Mail without a route goes to the same upstream for all domains.
 - The relay writes no ARC headers.
 
 ## Development

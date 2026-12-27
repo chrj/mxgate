@@ -1,11 +1,11 @@
-# The README describes each key. Only hostname, domains and
-# upstream.addresses are required. The other values here are examples or
-# defaults.
+# The README describes each key. Only hostname, domains and a route for each
+# domain are required. The other values here are examples or defaults.
 
 listen = ":25"
 hostname = "mx.example.com"
 greeting = "mx.example.com ESMTP ready."
 # The relay takes mail for these domains only. A subdomain needs its own entry.
+# Each domain needs a route.
 domains = ["example.com"]
 spool_dir = "/var/lib/mxgate"
 shutdown_timeout = "30s"
@@ -30,11 +30,9 @@ key_file = "/run/credentials/mxgate.service/key.pem"
 min_version = "1.2" # 1.2 or 1.3
 require = false     # true refuses a sender that does not use STARTTLS
 
-# The mail server that gets the messages. For Google Workspace, use
-# smtp.google.com:25.
-[upstream]
-addresses = ["mail.example.com:25"]
-require_tls = true
+# The connections to all other mail servers.
+[outgoing]
+require_tls = true # a route or a destination can replace this value
 connect_timeout = "15s"
 command_timeout = "1m"
 data_timeout = "5m"
@@ -67,22 +65,29 @@ authentication_results = true
 received_spf = true
 verdict = true
 
-# The mailboxes of a domain. The relay refuses each other mailbox. Without an
-# entry for the domain, the upstream decides.
+# The mailboxes of a domain with a route for the whole domain. The relay refuses
+# each other mailbox. Without an entry for the domain, the mail server decides.
 [mailboxes]
 # "example.com" = ["alice", "sales"]
 
-# The mailboxes that do not go to the upstream. Each route has exactly one of
-# maildir, command, forward, smtp, upstream and copy. An address can be a pattern: a
-# star stands for any characters, and [0-9] for one digit.
+# Names for destinations that more than one route uses. For Google Workspace,
+# use smtp.google.com:25.
+[destinations]
+mail = { smtp = ["mail.example.com:25"] }
+
+# The destination of each mailbox. A mailbox without a route does not exist.
+# Each route has exactly one of maildir, command, forward, smtp, to and copy. An
+# address can be a pattern: a star stands for any characters, and [0-9] for one
+# digit.
 [routes]
+"*@example.com" = { to = "mail" }
 # "alice@example.com" = { maildir = "/var/mail/alice" }
 # "tickets@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 # "sales@example.com" = { smtp = ["mail.example.net:25"] }
 # "ticket-[0-9]*@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "carol@example.com" = { copy = [
-#   { upstream = true },
+#   { to = "mail" },
 #   { maildir = "/var/mail/carol" },
 # ] }
 # "*@example.net" = { maildir = "/var/mail/example.net" }
