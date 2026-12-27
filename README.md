@@ -341,7 +341,7 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 | `filter.no_reverse_dns` | `off` | Matches an address without a reverse name that resolves back to it. |
 | `filter.malformed` | `tag` | Matches a header that is not valid, and one without exactly one author domain. |
 | `filter.blocked_senders` | `[]` | Addresses and domains of the envelope sender to reject. A domain also matches its subdomains. |
-| `filter.blocked_recipients` | `[]` | Addresses and domains to reject as recipients. |
+| `filter.blocked_recipients` | `[]` | Addresses and domains to reject as recipients. A domain also matches its subdomains. |
 | `filter.blocked_networks` | `[]` | Networks to reject, such as `192.0.2.0/24`. |
 | `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limit. They can still send only to `domains`. |
 | `filter.rspamd.action` | `off` | See [rspamd](#rspamd). |

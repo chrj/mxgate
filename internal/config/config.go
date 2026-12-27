@@ -412,14 +412,12 @@ func Parse(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("unknown key %s, correct its name or put it under the right table", unknown[0])
 	}
 
-	for _, list := range [][]string{c.Domains, c.TLS.RequireFrom, c.TLS.RequireFor, c.Filter.BlockedSenders, c.Filter.BlockedRecipients} {
-		for i := range list {
-			list[i] = strings.ToLower(list[i])
-		}
+	for i := range c.Domains {
+		c.Domains[i] = strings.ToLower(c.Domains[i])
 	}
-	for key, list := range map[string][]string{"tls.require_from": c.TLS.RequireFrom, "tls.require_for": c.TLS.RequireFor} {
+	for key, list := range c.addressLists() {
 		for i := range list {
-			if list[i], err = ASCIIDomain(list[i]); err != nil {
+			if list[i], err = ASCIIDomain(strings.ToLower(list[i])); err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
 			}
 		}
@@ -571,6 +569,9 @@ func (c *Config) validate() error {
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		return errors.New("tls.cert_file and tls.key_file go together, set both or none")
 	}
+	if err := c.validateAddressLists(); err != nil {
+		return err
+	}
 	if err := c.validateRequireTLS(); err != nil {
 		return err
 	}
@@ -621,14 +622,20 @@ func (c *Config) validate() error {
 	return c.Filter.validate()
 }
 
-// validateRequireTLS finds each entry that can never match, because the relay
-// then takes the mail without encryption.
-func (c *Config) validateRequireTLS() error {
-	t := c.TLS
-	if t.CertFile == "" && (t.Require || len(t.RequireFrom) > 0 || len(t.RequireFor) > 0) {
-		return errors.New("tls.require, tls.require_from and tls.require_for need tls.cert_file and tls.key_file")
+// addressLists returns the lists of addresses and domains by their keys.
+func (c *Config) addressLists() map[string][]string {
+	return map[string][]string{
+		"tls.require_from":          c.TLS.RequireFrom,
+		"tls.require_for":           c.TLS.RequireFor,
+		"filter.blocked_senders":    c.Filter.BlockedSenders,
+		"filter.blocked_recipients": c.Filter.BlockedRecipients,
 	}
-	for key, list := range map[string][]string{"tls.require_from": t.RequireFrom, "tls.require_for": t.RequireFor} {
+}
+
+// validateAddressLists finds each entry that can never match, because the relay
+// then takes mail that it must refuse.
+func (c *Config) validateAddressLists() error {
+	for key, list := range c.addressLists() {
 		for _, entry := range list {
 			addr := entry
 			if !strings.Contains(entry, "@") {
@@ -640,6 +647,14 @@ func (c *Config) validateRequireTLS() error {
 				return fmt.Errorf("%s: %q is not an address or a domain, write it as alice@example.com or example.com", key, entry)
 			}
 		}
+	}
+	return nil
+}
+
+func (c *Config) validateRequireTLS() error {
+	t := c.TLS
+	if t.CertFile == "" && (t.Require || len(t.RequireFrom) > 0 || len(t.RequireFor) > 0) {
+		return errors.New("tls.require, tls.require_from and tls.require_for need tls.cert_file and tls.key_file")
 	}
 	for _, entry := range t.RequireFor {
 		isOwn := func(domain string) bool {

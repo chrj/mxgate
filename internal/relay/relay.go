@@ -337,12 +337,8 @@ func (r *Relay) requireTLS(sender, rcpt string) error {
 	return nil
 }
 
-// needsTLS reports whether the list holds addr. Neither a tag nor another form of
-// an international domain avoids the list.
+// needsTLS reports whether the list holds addr. A tag does not avoid the list.
 func needsTLS(list []string, addr string) bool {
-	if ascii, err := config.ASCIIDomain(addr); err == nil {
-		addr = ascii
-	}
 	return matchesAddress(list, addr) || matchesAddress(list, withoutTag(addr))
 }
 
@@ -545,6 +541,10 @@ func hasMailbox(mailboxes map[string][]string, rcpt string) bool {
 // of its domain.
 func matchesAddress(list []string, addr string) bool {
 	addr = strings.ToLower(addr)
+	// The list holds an international domain in the form that DNS uses.
+	if ascii, err := config.ASCIIDomain(addr); err == nil {
+		addr = ascii
+	}
 	domain := message.Domain(addr)
 	for _, entry := range list {
 		if strings.Contains(entry, "@") {
