@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/chrj/smtpd/v2"
-	"github.com/chrj/smtpd/v2/middleware"
 
 	"github.com/chrj/mxgate/internal/audit"
 	"github.com/chrj/mxgate/internal/check"
@@ -42,6 +41,8 @@ type Relay struct {
 	Audit   *audit.Log
 	Logger  *slog.Logger
 	Metrics *metrics.Set
+
+	limits *limits // Install sets it
 }
 
 // session is the state of one client connection. The server runs the hooks of
@@ -68,6 +69,11 @@ type transaction struct {
 	// chose, and dest is the key of that destination.
 	up   *route.Transaction
 	dest string
+	// counted is true after the message counted for the rate limits. overLimit
+	// is then the key of the limit that refused it, or empty, with the reply.
+	counted    bool
+	overLimit  string
+	limitReply smtpd.Error
 	// broken is the error that ended the session with the destination early.
 	broken error
 }
@@ -97,17 +103,12 @@ func (r *Relay) Install(srv *smtpd.Server) {
 	srv.EnableSMTPUTF8 = true
 	srv.DisableBinaryMIME = true // the relay sends with DATA, and BINARYMIME needs BDAT
 
-	allow := func(context.Context, smtpd.Peer) error { return nil }
-	if rl := r.Config.RateLimit; rl.Enabled {
-		allow = middleware.IPAddressRateLimit(rl.PerSecond, rl.Burst)
-	}
+	r.limits = newLimits(r.Config.RateLimit)
 
 	srv.Use(smtpd.Middleware{
-		CheckConnection: func(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
-			return r.connect(ctx, peer, allow)
-		},
-		CheckSender:    r.mail,
-		CheckRecipient: r.rcpt,
+		CheckConnection: r.connect,
+		CheckSender:     r.mail,
+		CheckRecipient:  r.rcpt,
 		Reset: func(ctx context.Context, peer smtpd.Peer) context.Context {
 			r.abort(ctx, peer)
 			return ctx
@@ -117,7 +118,7 @@ func (r *Relay) Install(srv *smtpd.Server) {
 	srv.Handler = r.deliver
 }
 
-func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.PeerCheck) (context.Context, error) {
+func (r *Relay) connect(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
 	// The session comes first, so that disconnect can tell each error here from
 	// a connection over the limit.
 	s := &session{id: rand.Text()}
@@ -136,7 +137,7 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 	s.trusted = contains(r.Config.Filter.TrustedNetworks, s.ip)
 
 	if !s.trusted {
-		if err := allow(ctx, peer); err != nil {
+		if err := r.limits.connection(s.ip); err != nil {
 			r.Metrics.Connection(metrics.RateLimited)
 			r.record(ctx, r.event(s, peer, "connection", err))
 			return ctx, err
@@ -260,6 +261,9 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, 
 	if !ok {
 		return r.refusal("routes", errNoMailbox)
 	}
+	if err := r.limitMessage(s); err != nil {
+		return err
+	}
 	if s.tx.up != nil && s.tx.dest != dest.Key {
 		if len(s.tx.rcpts) > 0 {
 			return errOtherDestination
@@ -295,6 +299,22 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, 
 		s.tx.up = nil // the next recipient starts a new transaction
 	}
 	return clientError(err)
+}
+
+// limitMessage counts the message at its first valid recipient. The other
+// recipients of the message get the same answer.
+func (r *Relay) limitMessage(s *session) error {
+	if s.trusted {
+		return nil
+	}
+	if !s.tx.counted {
+		s.tx.counted = true
+		s.tx.overLimit, s.tx.limitReply = r.limits.message(s.ip, s.tx.spf)
+	}
+	if s.tx.overLimit == "" {
+		return nil
+	}
+	return r.refusal(s.tx.overLimit, s.tx.limitReply)
 }
 
 // checkEnvelope makes the decisions that need no message. The mailbox comes

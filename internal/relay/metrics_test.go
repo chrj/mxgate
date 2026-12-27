@@ -171,7 +171,7 @@ func TestMetrics(t *testing.T) {
 
 func TestMetricsOfConnections(t *testing.T) {
 	for result, change := range map[string]func(*config.Config){
-		"rate_limited": func(c *config.Config) { c.RateLimit.PerSecond, c.RateLimit.Burst = 0.001, 1 },
+		"rate_limited": func(c *config.Config) { c.RateLimit.Connections.Rate = config.Rate{PerMinute: 0.001, Burst: 1} },
 		"over_limit":   func(c *config.Config) { c.Limits.MaxConnections = 1 },
 	} {
 		t.Run(result, func(t *testing.T) {
@@ -229,7 +229,7 @@ func TestOnlyTheLimitCountsAsOverLimit(t *testing.T) {
 			ctx := t.Context()
 			if tt.connect {
 				var err error
-				if ctx, err = w.app.connect(ctx, unix, nil); err == nil {
+				if ctx, err = w.app.connect(ctx, unix); err == nil {
 					t.Fatal("got no error for the address")
 				}
 			}

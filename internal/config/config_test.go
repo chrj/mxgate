@@ -41,8 +41,10 @@ func TestParseReadsEachKindOfValue(t *testing.T) {
 level = "WARN"
 [outgoing]
 connect_timeout = "90s"
-[rate_limit]
-per_second = 2
+[rate_limit.connections]
+per_minute = 2
+[rate_limit.sender_domains.exceptions]
+"Example.NET" = { per_minute = 600, burst = 500 }
 [filter]
 trusted_networks = ["192.0.2.0/24", "2001:db8::/32"]
 [[filter.header_rules]]
@@ -57,11 +59,14 @@ action = "tag"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Log.Level != slog.LevelWarn || c.RateLimit.PerSecond != 2 || c.Outgoing.ConnectTimeout.D() != 90*time.Second {
+	if got := c.RateLimit.SenderDomains.Exceptions["example.net"]; got.PerMinute != 600 || got.Burst != 500 {
+		t.Errorf("wrong exception: %+v", got)
+	}
+	if c.Log.Level != slog.LevelWarn || c.RateLimit.Connections.PerMinute != 2 || c.Outgoing.ConnectTimeout.D() != 90*time.Second {
 		t.Errorf("wrong values: %+v, %+v, %+v", c.Log, c.RateLimit, c.Outgoing)
 	}
 	// A key that a table does not name keeps its default.
-	if !c.RateLimit.Enabled || c.RateLimit.Burst != 20 || c.Filter.DMARC != Reject {
+	if !c.RateLimit.Connections.Enabled || c.RateLimit.Connections.Burst != 20 || c.RateLimit.SenderDomains.Enabled || c.Filter.DMARC != Reject {
 		t.Errorf("a default is gone: %+v, %+v", c.RateLimit, c.Filter)
 	}
 	if n := c.Filter.TrustedNetworks; len(n) != 2 || n[0].String() != "192.0.2.0/24" || n[1].String() != "2001:db8::/32" {
@@ -315,6 +320,7 @@ func TestParseAddresses(t *testing.T) {
 }
 
 func TestParseRefuses(t *testing.T) {
+	const exceptions = minimal + "[rate_limit.sender_domains.exceptions]\n"
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
 		"unknown key":          {minimal + "[filter]\nsfp = 'reject'", "unknown key filter.sfp"},
@@ -351,9 +357,16 @@ func TestParseRefuses(t *testing.T) {
 		"http without a port":  {minimal + "[http]\nlisten = '127.0.0.1:'", "http.listen"},
 		"http with a colon":    {minimal + "[http]\nlisten = ':'", "http.listen"},
 		"http without a host":  {minimal + "[http]\nlisten = '9090'", "http.listen"},
-		"rate of zero":         {minimal + "[rate_limit]\nper_second = 0", "rate_limit.per_second"},
-		"rate of nan":          {minimal + "[rate_limit]\nper_second = nan", "rate_limit.per_second"},
-		"rate of inf":          {minimal + "[rate_limit]\nper_second = inf", "rate_limit.per_second"},
+		"rate of zero":         {minimal + "[rate_limit.connections]\nper_minute = 0", "rate_limit.connections"},
+		"rate of nan":          {minimal + "[rate_limit.messages]\nper_minute = nan", "rate_limit.messages"},
+		"rate of inf":          {minimal + "[rate_limit.messages]\nper_minute = inf", "rate_limit.messages"},
+		"burst of zero":        {minimal + "[rate_limit.sender_domains]\nenabled = true\nburst = 0", "rate_limit.sender_domains"},
+		"IPv4 prefix of 33":    {minimal + "[rate_limit]\nipv4_prefix = 33", "rate_limit.ipv4_prefix"},
+		"IPv6 prefix of 0":     {minimal + "[rate_limit]\nipv6_prefix = 0", "rate_limit.ipv6_prefix"},
+		"exception, no burst":  {exceptions + "'example.net' = { per_minute = 5 }", "needs per_minute and burst"},
+		"exception, subdomain": {exceptions + "'news.example.net' = { per_minute = 5, burst = 5 }", `use that domain`},
+		"exception, address":   {exceptions + "'a@example.net' = { per_minute = 5, burst = 5 }", "is not a domain"},
+		"exception, two times": {exceptions + "'example.net' = { per_minute = 5, burst = 5 }\n'Example.net' = { per_minute = 5, burst = 5 }", "two times"},
 		"bad duration":         {minimal + "[dns]\ntimeout = '5'", "missing unit"},
 		"duration as number":   {minimal + "[dns]\ntimeout = 5", "missing unit"},
 		"bad network":          {minimal + "[filter]\nblocked_networks = ['192.0.2.0']", "192.0.2.0"},

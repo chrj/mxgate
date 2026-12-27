@@ -627,7 +627,7 @@ func TestClosesASessionThatGuessesRecipients(t *testing.T) {
 }
 
 func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
-	w := newWorld(t, options{config: func(c *config.Config) { c.RateLimit.PerSecond, c.RateLimit.Burst = 0.0001, 1 }})
+	w := newWorld(t, options{config: func(c *config.Config) { c.RateLimit.Connections.Rate = config.Rate{PerMinute: 0.001, Burst: 1} }})
 	c := w.relay.Dial()
 	if err := c.Mail("a@example.net"); err != nil {
 		t.Fatal(err)

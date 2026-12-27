@@ -9,6 +9,7 @@ import (
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 
+	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/message"
 )
 
@@ -102,7 +103,7 @@ func (c Checker) record(ctx context.Context, domain string) (*dmarc.Record, Poli
 	if err == nil {
 		return rec, sampled(rec.Policy, rec.Percent), nil
 	}
-	org := orgDomain(domain)
+	org := config.OrgDomain(domain)
 	if !errors.Is(err, dmarc.ErrNoPolicy) || org == domain {
 		return nil, PolicyNone, err
 	}
@@ -139,7 +140,7 @@ func aligned(domain, from string, mode dmarc.AlignmentMode) bool {
 	if mode == dmarc.AlignmentStrict {
 		return domain == from
 	}
-	return orgDomain(domain) == orgDomain(from)
+	return config.OrgDomain(domain) == config.OrgDomain(from)
 }
 
 // better returns the better one of a DMARC result and an SPF or DKIM result.

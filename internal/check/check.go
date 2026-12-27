@@ -14,7 +14,6 @@ import (
 	"github.com/chrj/smtpd/v2"
 	"github.com/chrj/smtpd/v2/middleware"
 	"golang.org/x/net/idna"
-	"golang.org/x/net/publicsuffix"
 
 	"github.com/chrj/mxgate/internal/message"
 )
@@ -116,14 +115,4 @@ func asciiDomain(domain string) (string, error) {
 		}
 	}
 	return strings.ToLower(domain), nil
-}
-
-// orgDomain returns the domain under the public suffix. A public suffix is its
-// own organizational domain.
-func orgDomain(domain string) string {
-	org, err := publicsuffix.EffectiveTLDPlusOne(domain)
-	if err != nil {
-		return domain
-	}
-	return org
 }
