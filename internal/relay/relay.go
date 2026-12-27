@@ -115,12 +115,17 @@ func (r *Relay) Install(srv *smtpd.Server) {
 			r.abort(ctx, peer)
 			return ctx
 		},
-		Disconnect: func(ctx context.Context, peer smtpd.Peer, _ error) { r.disconnect(ctx, peer) },
+		Disconnect: r.disconnect,
 	})
 	srv.Handler = r.deliver
 }
 
 func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.PeerCheck) (context.Context, error) {
+	// The session comes first, so that disconnect can tell each error here from
+	// a connection over the limit.
+	s := &session{id: rand.Text()}
+	ctx = context.WithValue(ctx, sessionKey{}, s)
+
 	addr, ok := peer.Addr.(*net.TCPAddr)
 	if !ok {
 		return ctx, fmt.Errorf("the client address %v is not a TCP address", peer.Addr)
@@ -130,9 +135,8 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer, allow middleware.P
 		return ctx, fmt.Errorf("the client address %v holds no IP address", peer.Addr)
 	}
 
-	s := &session{id: rand.Text(), ip: ip.Unmap()}
+	s.ip = ip.Unmap()
 	s.trusted = contains(r.Config.Filter.TrustedNetworks, s.ip)
-	ctx = context.WithValue(ctx, sessionKey{}, s)
 
 	if !s.trusted {
 		if err := allow(ctx, peer); err != nil {
@@ -178,13 +182,15 @@ func reverseResult(name string, err error) string {
 	}
 }
 
-func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer) {
+func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer, cause error) {
 	r.abort(ctx, peer)
 	s, err := sessionFrom(ctx)
 	if err != nil {
 		// The server refuses a connection over max_connections before the
-		// other hooks run.
-		r.Metrics.Connection(metrics.OverLimit)
+		// other hooks run, and it gives no cause.
+		if cause == nil {
+			r.Metrics.Connection(metrics.OverLimit)
+		}
 		return
 	}
 	if s.open {

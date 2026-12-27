@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -201,6 +202,36 @@ func TestMetricsOfConnections(t *testing.T) {
 			w.relay.Close()
 			if got := w.scrape(); strings.Contains(got, "mxgate_connections_open") {
 				t.Errorf("connections stay open:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestOnlyTheLimitCountsAsOverLimit(t *testing.T) {
+	const overLimit = `mxgate_connections_total{result="over_limit"} 1`
+	unix := smtpd.Peer{Addr: &net.UnixAddr{Name: "/run/client", Net: "unix"}}
+
+	for name, tt := range map[string]struct {
+		connect bool // the hook for a new connection ran
+		err     error
+		want    bool
+	}{
+		"limit":              {false, nil, true},
+		"handshake fails":    {false, errors.New("tls: bad certificate"), false},
+		"address is not TCP": {true, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{})
+			ctx := t.Context()
+			if tt.connect {
+				var err error
+				if ctx, err = w.app.connect(ctx, unix, nil); err == nil {
+					t.Fatal("got no error for the address")
+				}
+			}
+			w.app.disconnect(ctx, unix, tt.err)
+			if got := w.scrape(); strings.Contains(got, overLimit) != tt.want {
+				t.Errorf("over_limit counted: %t, want %t:\n%s", !tt.want, tt.want, got)
 			}
 		})
 	}
