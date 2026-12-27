@@ -131,7 +131,9 @@ max_hops = 50
 | `tls.cert_file`, `tls.key_file` | | Certificate chain and key, in PEM form. Without them, the relay does not offer STARTTLS. |
 | `tls.min_version` | `1.2` | `1.2` or `1.3`. |
 | `tls.require` | `false` | Refuse senders that do not use STARTTLS. |
+| `tls.require_from`, `tls.require_for` | `[]` | Refuse some mail without STARTTLS. See [Encryption](#encryption). |
 | `outgoing.require_tls` | `true` | Refuse a server without STARTTLS. A route can replace this value. The relay always validates the certificate if there is one. |
+| `outgoing.min_tls_version` | `1.2` | `1.2` or `1.3`, for a server that offers STARTTLS. A route can replace this value. |
 | `outgoing.connect_timeout` | `15s` | Time for a connection to a server. |
 | `outgoing.command_timeout` | `1m` | Time for each command. |
 | `outgoing.data_timeout` | `5m` | Time to send a message, and again to wait for the reply. It is also the time that a `command` of `routes` can run. |
@@ -208,7 +210,7 @@ A route can also have these keys:
 | Key | Description |
 |---|---|
 | `sender` | Only for `forward`: the envelope sender of the forwarded message. |
-| `require_tls` | Only for `forward` and `smtp`: replaces `outgoing.require_tls`. |
+| `require_tls`, `min_tls_version` | Only for `forward` and `smtp`: replace the values of `outgoing`. |
 
 An entry in `destinations` has the same keys as a route, but not `to` and `copy`. A route with `to` has no other key.
 
@@ -297,6 +299,35 @@ The server of the new address does its SPF check on the address of the relay. Th
 If you set `sender` to an address of your own domain, the SPF check can pass. The SPF record of that domain must permit the relay. Bounces that the other server sends later then go to `sender`, and not to the original sender.
 
 CAUTION: The relay also forwards messages with the verdict `spam`. Many of them harm the reputation of your IP address. Set the filters to `reject` before you forward much mail.
+
+### Encryption
+
+By default, the relay takes mail with and without STARTTLS, because some senders do not support it. `tls.require` refuses all mail without STARTTLS, and you lose the mail of those senders. The other two keys apply to a part of the mail:
+
+```toml
+[tls]
+require_from = ["bank.example"]
+require_for = ["alice@example.com"]
+```
+
+- `require_from` holds envelope senders, and `require_for` holds recipients. Each entry is an address or a domain. A domain also matches its subdomains, and `alice@example.com` also matches `alice+news@example.com`.
+- For all three keys, the sender gets `530 5.7.10` at `RCPT TO`. This is a permanent error. The audit log has an event for each refused recipient.
+- All three keys also apply to `filter.trusted_networks`.
+- A bounce has no envelope sender, so `require_from` does not match it.
+- The relay does not check the certificate of a sender. These keys protect the content on the network, and they do not prove who the sender is.
+
+Before you refuse mail, look at `mxgate_client_tls_total` or at the field `tls` in the audit log. An event without this field came without encryption.
+
+For outgoing mail, `require_tls` and `min_tls_version` have a value for all servers under `outgoing`, and a route or a destination can replace it:
+
+```toml
+[destinations]
+mail = { smtp = ["mail.example.com:25"], min_tls_version = "1.3" }
+```
+
+CAUTION: Keep `require_tls` at `true` if you set `min_tls_version`. Without it, a server that does not offer STARTTLS gets the mail without encryption.
+
+There is no setting for the ciphers. The Go library ignores their order, and it has no selection for TLS 1.3.
 
 ### Filters
 
@@ -405,9 +436,11 @@ CAUTION: Do not open this port to the internet. The server has no TLS and no pas
 | `mxgate_messages_total` | `action` | Messages with at least one accepted recipient, by the action of the audit log. |
 | `mxgate_message_size_bytes` | | Histogram of the size of the messages. |
 | `mxgate_message_duration_seconds` | | Histogram of the time from the end of a message to its result. The sender waits for this time. |
-| `mxgate_filter_matches_total` | `filter`, `action` | Matches of a filter: `tag`, `reject`, or `defer` for a temporary error. `filter` is the key in the configuration. A filter before the message counts each recipient. |
+| `mxgate_filter_matches_total` | `filter`, `action` | Matches of a filter: `tag`, `reject`, or `defer` for a temporary error. `filter` is the key in the configuration, such as `spf` or `tls.require`. A filter before the message counts each recipient. |
 | `mxgate_check_duration_seconds` | `check` | Histogram of the time of each check: `reverse_dns`, `rbl`, `spf`, `dkim`, `dmarc` and `rspamd`. |
 | `mxgate_check_results_total` | `check`, `result` | Results of the checks. `dkim` counts each signature. |
+| `mxgate_client_tls_total` | `version`, `cipher` | Transactions of senders, by the TLS of the session. Both labels are `none` without encryption. |
+| `mxgate_upstream_tls_total` | `upstream`, `version`, `cipher` | Sessions with other mail servers, by the TLS of the session. |
 | `mxgate_audit_events_lost_total` | | Events that the relay did not write to the audit log. |
 | `mxgate_build_info` | `version` | Always 1. |
 

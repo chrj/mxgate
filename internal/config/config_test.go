@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,34 @@ func TestRoutePatterns(t *testing.T) {
 	}
 }
 
+// withKey leaves the table tls open.
+const withKey = minimal + "[tls]\ncert_file = 'c'\nkey_file = 'k'\n"
+
+func TestParseRequireTLS(t *testing.T) {
+	c, err := Parse(strings.NewReader(withKey + "require_from = ['Bank.example', 'bob@example.net', 'Bücher.example', 'Eve@bücher.example']\nrequire_for = ['Alice@Example.com', 'example.com', 'com']"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(slices.Concat(c.TLS.RequireFrom, c.TLS.RequireFor), " "); got != "bank.example bob@example.net xn--bcher-kva.example eve@xn--bcher-kva.example alice@example.com example.com com" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestParseRequireTLSForAnIDN(t *testing.T) {
+	c, err := Parse(strings.NewReader(`
+		hostname = "mx.example.com"
+		domains = ["bücher.example"]
+		routes = { "*@bücher.example" = { maildir = "/m" } }
+		tls = { cert_file = "c", key_file = "k", require_for = ["bücher.example", "a@xn--bcher-kva.example"] }
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.TLS.RequireFor, " "); got != "xn--bcher-kva.example a@xn--bcher-kva.example" {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	tests := map[string]struct{ in, want string }{
 		"unknown table":        {minimal + "[filters]\nspf = 'tag'", "unknown key filters"},
@@ -233,6 +262,25 @@ func TestParseRefuses(t *testing.T) {
 		"short hostname":       {"hostname = 'mx'", "hostname"},
 		"no key":               {minimal + "[tls]\ncert_file = 'c'", "tls.key_file"},
 		"TLS required":         {minimal + "[tls]\nrequire = true", "tls.require"},
+		"TLS from, no key":     {minimal + "[tls]\nrequire_from = ['bank.example']", "tls.require_from"},
+		"TLS for, no key":      {minimal + "[tls]\nrequire_for = ['example.com']", "tls.require_for"},
+		"TLS from a pattern":   {withKey + "require_from = ['*@bank.example']", "tls.require_from"},
+		"TLS from an at sign":  {withKey + "require_from = ['@bank.example']", "tls.require_from"},
+		"TLS, dot at start":    {withKey + "require_from = ['.bank.example']", "tls.require_from"},
+		"TLS, dot at end":      {withKey + "require_from = ['bank.example.']", "tls.require_from"},
+		"TLS, dot in address":  {withKey + "require_from = ['a@.bank.example']", "tls.require_from"},
+		"TLS, no domain":       {withKey + "require_from = ['alice@']", "tls.require_from"},
+		"TLS, two at signs":    {withKey + "require_from = ['a@b@c.example']", "tls.require_from"},
+		"TLS, question mark":   {withKey + "require_from = ['u?@bank.example']", "tls.require_from"},
+		"TLS, brackets":        {withKey + "require_from = ['u[0-9]@bank.example']", "tls.require_from"},
+		"TLS, bad IDN":         {withKey + "require_from = ['xn--\u00fc.example']", "tls.require_from"},
+		"TLS from nobody":      {withKey + "require_from = ['']", "tls.require_from"},
+		"TLS for another":      {withKey + "require_for = ['alice@example.org']", "tls.require_for"},
+		"TLS for a subdomain":  {withKey + "require_for = ['sub.example.com']", "tls.require_for"},
+		"TLS version 1.1":      {minimal + "[tls]\nmin_version = '1.1'", "tls.min_version"},
+		"outgoing TLS 1.1":     {minimal + "[outgoing]\nmin_tls_version = '1.1'", "outgoing.min_tls_version"},
+		"TLS 1.1 in a route":   {noRoutes + "[routes]\n'a@example.com' = { smtp = ['a.example:25'], min_tls_version = '1.1' }", "min_tls_version"},
+		"TLS version, maildir": {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', min_tls_version = '1.3' }", "min_tls_version"},
 		"TLS version as float": {minimal + "[tls]\nmin_version = 1.2", "min_version"},
 		"bad format":           {minimal + "[audit]\nformat = 'xml'", "audit.format"},
 		"bad prefix":           {minimal + "[headers]\nprefix = 'Received'", "headers.prefix"},

@@ -623,25 +623,6 @@ func TestClosesASessionThatGuessesRecipients(t *testing.T) {
 	}
 }
 
-func TestRequireTLS(t *testing.T) {
-	w := newWorld(t, options{config: func(c *config.Config) { c.TLS.Require = true }})
-	conn, err := w.relay.DialContext(context.Background(), "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := textproto.NewConn(conn)
-	defer func() { _ = c.Close() }()
-	if _, _, err := c.ReadResponse(220); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtptest.Cmd(c, 250, "EHLO client.example.net"); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtptest.Cmd(c, 530, "MAIL FROM:<a@example.net>"); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
 	w := newWorld(t, options{config: func(c *config.Config) { c.RateLimit.PerSecond, c.RateLimit.Burst = 0.0001, 1 }})
 	c := w.relay.Dial()

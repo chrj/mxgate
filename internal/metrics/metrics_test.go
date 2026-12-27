@@ -80,5 +80,7 @@ func TestNilSetCountsNothing(t *testing.T) {
 	s.Filter("spf", "tag")
 	s.Check("spf", time.Now(), "pass")
 	s.Upstream("mail.example.com:25", Mail, time.Now(), nil)
+	s.ClientTLS(nil)
+	s.UpstreamTLS("mail.example.com:25", nil)
 	s.AuditLost()
 }

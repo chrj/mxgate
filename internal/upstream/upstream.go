@@ -54,6 +54,7 @@ func (d Dialer) Begin(ctx context.Context, sender string) (*Transaction, error) 
 			errs = append(errs, err)
 			continue
 		}
+		d.Metrics.UpstreamTLS(addr, t.tls())
 		start = time.Now()
 		err = t.command(func() error { return t.client.Mail(sender) })
 		d.Metrics.Upstream(addr, metrics.Mail, start, err)
@@ -132,9 +133,10 @@ func (d Dialer) handshake(client *smtp.Client, host string) error {
 		return nil
 	}
 
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	cfg := &tls.Config{MinVersion: d.Config.Version()}
 	if d.TLSConfig != nil {
 		cfg = d.TLSConfig.Clone()
+		cfg.MinVersion = d.Config.Version()
 	}
 	if cfg.ServerName == "" {
 		cfg.ServerName = host
@@ -143,6 +145,15 @@ func (d Dialer) handshake(client *smtp.Client, host string) error {
 		return fmt.Errorf("send STARTTLS: %w", err)
 	}
 	return nil
+}
+
+// tls returns nil if the session has no encryption.
+func (t *Transaction) tls() *tls.ConnectionState {
+	state, ok := t.client.TLSConnectionState()
+	if !ok {
+		return nil
+	}
+	return &state
 }
 
 func (t *Transaction) command(fn func() error) error {

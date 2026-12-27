@@ -3,6 +3,7 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,10 +72,10 @@ func (r Router) Find(rcpt string) (Destination, bool) {
 		case t.Forward != "":
 			servers++
 			p.recipient = t.Forward
-			keys = append(keys, fmt.Sprintf("forward %s %s %t", strings.ToLower(message.Domain(t.Forward)), t.Sender, r.requireTLS(t)))
+			keys = append(keys, fmt.Sprintf("forward %s %s %v", strings.ToLower(message.Domain(t.Forward)), t.Sender, r.settings(t)))
 		default:
 			servers++
-			keys = append(keys, fmt.Sprintf("smtp %s %t", strings.Join(t.SMTP, " "), r.requireTLS(t)))
+			keys = append(keys, fmt.Sprintf("smtp %s %v", strings.Join(t.SMTP, " "), r.settings(t)))
 		}
 		d.parts = append(d.parts, p)
 	}
@@ -165,17 +166,20 @@ func (r Router) probe(ctx context.Context, route config.Route) error {
 	return dialer.Probe(ctx)
 }
 
-func (r Router) requireTLS(route config.Route) bool {
+// settings returns the settings for the connections of route.
+func (r Router) settings(route config.Route) config.Outgoing {
+	o := r.Dialer.Config
 	if route.RequireTLS != nil {
-		return *route.RequireTLS
+		o.RequireTLS = *route.RequireTLS
 	}
-	return r.Dialer.Config.RequireTLS
+	o.MinTLSVersion = cmp.Or(route.MinTLSVersion, o.MinTLSVersion)
+	return o
 }
 
 // dialer returns the dialer for a route to a server.
 func (r Router) dialer(ctx context.Context, route config.Route) (upstream.Dialer, error) {
 	d := r.Dialer
-	d.Config.RequireTLS = r.requireTLS(route)
+	d.Config = r.settings(route)
 	d.Addresses = route.SMTP
 	if route.Forward != "" {
 		var err error
