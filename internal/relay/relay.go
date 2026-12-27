@@ -1,8 +1,8 @@
 // Package relay connects the SMTP server to the filters, the audit log and the
-// upstream servers.
+// destinations.
 //
-// The relay keeps no queue. It opens the transaction with the upstream while
-// the client waits, and it gives the client the answer of the upstream. As a
+// The relay keeps no queue. It opens the transaction with the destination while
+// the client waits, and it gives the client the answer of the destination. As a
 // result, it never holds a message that it took, and it never sends a bounce.
 package relay
 
@@ -236,6 +236,10 @@ func (r *Relay) rcpt(ctx context.Context, peer smtpd.Peer, rcpt string) (context
 	return ctx, nil
 }
 
+// errNoMailbox is the reply for a mailbox that is not in the list of its domain
+// or has no route. Both get the same one, because the client needs no more.
+var errNoMailbox = smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"}
+
 // errOtherDestination asks the client to send the message to the recipient in a
 // transaction of its own. The client gets one reply to a message, and two
 // destinations can give two answers. RFC 5321 section 4.5.3.1.10 has this reply
@@ -252,7 +256,10 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, rcpt string) erro
 		return err
 	}
 
-	dest := r.Router.Find(rcpt)
+	dest, ok := r.Router.Find(rcpt)
+	if !ok {
+		return r.refusal("routes", errNoMailbox)
+	}
 	if s.tx.up != nil && s.tx.dest != dest.Key {
 		if len(s.tx.rcpts) > 0 {
 			return errOtherDestination
@@ -303,7 +310,7 @@ func (r *Relay) checkEnvelope(s *session, rcpt string) error {
 		}
 	}
 	if !r.Config.RouteNames(rcpt) && !hasMailbox(r.Config.Mailboxes, rcpt) {
-		return r.refusal("mailboxes", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 1, 1}, Message: "The mailbox does not exist here"})
+		return r.refusal("mailboxes", errNoMailbox)
 	}
 	return nil
 }

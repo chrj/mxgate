@@ -9,13 +9,13 @@ import (
 	"time"
 )
 
-const noUpstream = `
+const noRoutes = `
 hostname = "mx.example.com"
 domains = ["Example.com"]
 `
 
-const minimal = noUpstream + `
-upstream.addresses = ["mail.example.com:25"]
+const minimal = noRoutes + `
+routes = { "*@example.com" = { smtp = ["mail.example.com:25"] } }
 `
 
 func TestParseDefaults(t *testing.T) {
@@ -26,7 +26,7 @@ func TestParseDefaults(t *testing.T) {
 	if c.Listen != ":25" || c.Limits.MaxMessageBytes != 52428800 {
 		t.Errorf("wrong defaults: %+v", c)
 	}
-	if c.Filter.Rspamd.Action != "off" || c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Upstream.RequireTLS {
+	if c.Filter.Rspamd.Action != "off" || c.Filter.DMARC != "reject" || c.Filter.SPF != "tag" || !c.Outgoing.RequireTLS {
 		t.Errorf("wrong filter defaults: %+v", c.Filter)
 	}
 	if c.Domains[0] != "example.com" {
@@ -35,11 +35,10 @@ func TestParseDefaults(t *testing.T) {
 }
 
 func TestParseReadsEachKindOfValue(t *testing.T) {
-	c, err := Parse(strings.NewReader(noUpstream + `
+	c, err := Parse(strings.NewReader(minimal + `
 [log]
 level = "WARN"
-[upstream]
-addresses = ["a.example:25", "b.example:25"]
+[outgoing]
 connect_timeout = "90s"
 [rate_limit]
 per_second = 2
@@ -57,11 +56,8 @@ action = "tag"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Log.Level != slog.LevelWarn || c.RateLimit.PerSecond != 2 || c.Upstream.ConnectTimeout.D() != 90*time.Second {
-		t.Errorf("wrong values: %+v, %+v, %+v", c.Log, c.RateLimit, c.Upstream)
-	}
-	if got := strings.Join(c.Upstream.Addresses, " "); got != "a.example:25 b.example:25" {
-		t.Errorf("upstream.addresses: got %s", got)
+	if c.Log.Level != slog.LevelWarn || c.RateLimit.PerSecond != 2 || c.Outgoing.ConnectTimeout.D() != 90*time.Second {
+		t.Errorf("wrong values: %+v, %+v, %+v", c.Log, c.RateLimit, c.Outgoing)
 	}
 	// A key that a table does not name keeps its default.
 	if !c.RateLimit.Enabled || c.RateLimit.Burst != 20 || c.Filter.DMARC != Reject {
@@ -87,16 +83,20 @@ func TestParseMailboxes(t *testing.T) {
 }
 
 func TestParseRoutes(t *testing.T) {
-	c, err := Parse(strings.NewReader(minimal + `
+	c, err := Parse(strings.NewReader(noRoutes + `
+[destinations]
+archive = { maildir = "/mail/archive/" }
+mail = { smtp = ["Mail.example.com:25"], require_tls = false }
 [routes]
 "Alice@Example.com" = { maildir = "/mail/alice" }
 "bob@example.com" = { forward = "Bob@example.org", sender = "relay@example.com", require_tls = false }
 "grace@example.com" = { copy = [
-  { upstream = true },
+  { to = "archive" },
   { maildir = "/mail/grace/" },
   { forward = "grace@bücher.example" },
 ] }
 "erin@example.com" = { maildir = "/mail/erin/" }
+"heidi@example.com" = { to = "mail" }
 "*@example.com" = { maildir = "/mail/rest" }
 "frank@example.com" = { forward = "Frank@Bücher.example" }
 "bob+list@example.com" = { command = ["/usr/bin/list", "-v"] }
@@ -113,7 +113,8 @@ func TestParseRoutes(t *testing.T) {
 		"bob+list@example.com":  {Command: []string{"/usr/bin/list", "-v"}},
 		"carol@example.com":     {SMTP: []string{"a.example:25", "b.example:25"}},
 		"dave@example.com":      {Maildir: "/mail/rest"},
-		"grace@example.com":     {Copy: []Route{{Upstream: true}, {Maildir: "/mail/grace"}, {Forward: "grace@xn--bcher-kva.example"}}},
+		"grace@example.com":     {Copy: []Route{{To: "archive", Maildir: "/mail/archive"}, {Maildir: "/mail/grace"}, {Forward: "grace@xn--bcher-kva.example"}}},
+		"heidi@example.com":     {To: "mail", SMTP: []string{"mail.example.com:25"}, RequireTLS: &no},
 		"erin@example.com":      {Maildir: "/mail/erin"},
 		"frank@example.com":     {Forward: "Frank@xn--bcher-kva.example"},
 		"+alice@example.com":    {Maildir: "/mail/rest"},
@@ -138,16 +139,16 @@ func TestParseServerNamesInLowerCase(t *testing.T) {
 	c, err := Parse(strings.NewReader(`
 		hostname = "mx.example.com"
 		domains = ["example.com"]
-		upstream.addresses = ["Mail.Example.com:25"]
+		destinations.mail.smtp = ["Mail.Example.com:25"]
 		[routes]
 		"a@example.com" = { forward = "Alice@Example.ORG" }
-		"b@example.com" = { copy = [{ smtp = ["MX.example.net:25"] }, { upstream = true }] }
+		"b@example.com" = { copy = [{ smtp = ["MX.example.net:25"] }, { to = "mail" }] }
 	`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range []struct{ got, want string }{
-		{c.Upstream.Addresses[0], "mail.example.com:25"},
+		{c.Routes["b@example.com"].Copy[1].SMTP[0], "mail.example.com:25"},
 		{c.Routes["a@example.com"].Forward, "Alice@example.org"},
 		{c.Routes["b@example.com"].Copy[0].SMTP[0], "mx.example.net:25"},
 	} {
@@ -246,8 +247,17 @@ func TestParseRefuses(t *testing.T) {
 		"duration as number":   {minimal + "[dns]\ntimeout = 5", "missing unit"},
 		"bad network":          {minimal + "[filter]\nblocked_networks = ['192.0.2.0']", "192.0.2.0"},
 		"bad action":           {minimal + "[filter]\nspf = 'refuse'", "filter.spf"},
-		"bad upstream":         {noUpstream + "[upstream]\naddresses = ['mail.example.com']", "host:port"},
-		"no upstream":          {noUpstream, "upstream.addresses"},
+		"no routes":            {noRoutes, `domains: "example.com" has no route`},
+		"domain, no route":     {"hostname = 'mx.example.com'\ndomains = ['example.com', 'example.net']\n[routes]\n'*@example.com' = { maildir = '/m' }", `domains: "example.net" has no route`},
+		"mailbox, no route":    {noRoutes + "[routes]\n'bob@example.com' = { maildir = '/m' }\n[mailboxes]\n'example.com' = ['bob', 'alice']", `"alice" of example.com has no route`},
+		"unknown destination":  {noRoutes + "[routes]\n'a@example.com' = { to = 'mail' }", `to is "mail"`},
+		"unknown in a copy":    {noRoutes + "[routes]\n'a@example.com' = { copy = [{ to = 'mail' }] }", `copy[0]: to is "mail"`},
+		"to and maildir":       {noRoutes + "[destinations.mail]\nmaildir = '/m'\n[routes]\n'a@example.com' = { to = 'mail', maildir = '/n' }", "exactly one"},
+		"to with TLS":          {noRoutes + "[destinations.mail]\nsmtp = ['a.example:25']\n[routes]\n'a@example.com' = { to = 'mail', require_tls = false }", "require_tls"},
+		"bad destination":      {minimal + "[destinations.mail]\nsmtp = ['mail.example.com']", "destinations.mail: smtp"},
+		"empty destination":    {minimal + "[destinations.mail]", "destinations.mail: set exactly one"},
+		"to in a destination":  {minimal + "[destinations.a]\nmaildir = '/m'\n[destinations.b]\nto = 'a'", "destinations.b"},
+		"copy in destination":  {minimal + "[destinations.b]\ncopy = [{ maildir = '/m' }]", "destinations.b"},
 		"bad pattern":          {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = '('\naction = 'tag'", "missing closing"},
 		"no rule action":       {minimal + "[[filter.header_rules]]\nheader = 'Subject'\npattern = 'x'", "header_rules[0].action"},
 		"bad rspamd action":    {minimal + "[filter.rspamd]\naction = 'on'", "filter.rspamd.action"},
@@ -260,33 +270,33 @@ func TestParseRefuses(t *testing.T) {
 		"no mailbox":           {minimal + "[mailboxes]\n'example.com' = []", "no mailbox"},
 		"domain two times":     {minimal + "[mailboxes]\n'example.com' = ['alice']\n'Example.com' = ['bob']", "two times"},
 		"domain not in quotes": {minimal + "[mailboxes]\nexample.com = ['alice']", "mailboxes"},
-		"route of no domain":   {minimal + "[routes]\n'a@example.org' = { maildir = '/m' }", "a@example.org"},
-		"route of a name":      {minimal + "[routes]\n'alice' = { maildir = '/m' }", "whole address"},
-		"route two times":      {minimal + "[routes]\n'a@example.com' = { maildir = '/m' }\n'A@example.com' = { maildir = '/n' }", "two times"},
-		"pattern, no domain":   {minimal + "[routes]\n'*' = { maildir = '/m' }", "whole address"},
-		"pattern of others":    {minimal + "[routes]\n'*@*.example.com' = { maildir = '/m' }", "*@*.example.com"},
-		"open bracket":         {minimal + "[routes]\n'u[0-9@example.com' = { maildir = '/m' }", "bracket"},
-		"empty brackets":       {minimal + "[routes]\n'u[]@example.com' = { maildir = '/m' }", "bracket"},
-		"bad range":            {minimal + "[routes]\n'u[0-]@example.com' = { maildir = '/m' }", "bracket"},
-		"at sign in brackets":  {minimal + "[routes]\n'u[x@e]example.com' = { maildir = '/m' }", "bracket"},
-		"empty route":          {minimal + "[routes]\n'a@example.com' = {}", "exactly one"},
-		"two destinations":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', forward = 'a@example.org' }", "exactly one"},
-		"empty copy":           {minimal + "[routes]\n'a@example.com' = { copy = [] }", "exactly one"},
-		"copy and maildir":     {minimal + "[routes]\n'a@example.com' = { maildir = '/m', copy = [{ upstream = true }] }", "exactly one"},
-		"bad route in a copy":  {minimal + "[routes]\n'a@example.com' = { copy = [{ upstream = true }, { maildir = 'm' }] }", "copy[1]: maildir"},
-		"copy in a copy":       {minimal + "[routes]\n'a@example.com' = { copy = [{ copy = [{ upstream = true }] }] }", "copy[0]"},
-		"unknown key in copy":  {minimal + "[routes]\n'a@example.com' = { copy = [{ mailbox = '/m' }] }", "mailbox"},
-		"unknown route key":    {minimal + "[routes]\n'a@example.com' = { mailbox = '/m' }", "mailbox"},
-		"relative maildir":     {minimal + "[routes]\n'a@example.com' = { maildir = 'm' }", "slash"},
-		"command by name":      {minimal + "[routes]\n'a@example.com' = { command = ['cat'] }", "slash"},
-		"bad forward":          {minimal + "[routes]\n'a@example.com' = { forward = 'example.org' }", "forward"},
-		"forward to itself":    {minimal + "[routes]\n'a@example.com' = { forward = 'b@Example.com' }", "comes back"},
-		"forward to its IDN":   {"hostname = 'mx.example.com'\nupstream.addresses = ['a.example:25']\ndomains = ['xn--bcher-kva.example']\n[routes]\n'a@xn--bcher-kva.example' = { forward = 'b@bücher.example' }", "comes back"},
-		"bad IDN":              {minimal + "[routes]\n'a@example.com' = { forward = 'a@xn--\u00fc.example' }", "forward"},
-		"bad sender":           {minimal + "[routes]\n'a@example.com' = { forward = 'a@example.org', sender = 'relay' }", "sender"},
-		"sender of maildir":    {minimal + "[routes]\n'a@example.com' = { maildir = '/m', sender = 'a@example.com' }", "sender"},
-		"TLS of maildir":       {minimal + "[routes]\n'a@example.com' = { maildir = '/m', require_tls = true }", "require_tls"},
-		"smtp without a port":  {minimal + "[routes]\n'a@example.com' = { smtp = ['a.example'] }", "host:port"},
+		"route of no domain":   {noRoutes + "[routes]\n'a@example.org' = { maildir = '/m' }", "a@example.org"},
+		"route of a name":      {noRoutes + "[routes]\n'alice' = { maildir = '/m' }", "whole address"},
+		"route two times":      {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m' }\n'A@example.com' = { maildir = '/n' }", "two times"},
+		"pattern, no domain":   {noRoutes + "[routes]\n'*' = { maildir = '/m' }", "whole address"},
+		"pattern of others":    {noRoutes + "[routes]\n'*@*.example.com' = { maildir = '/m' }", "*@*.example.com"},
+		"open bracket":         {noRoutes + "[routes]\n'u[0-9@example.com' = { maildir = '/m' }", "bracket"},
+		"empty brackets":       {noRoutes + "[routes]\n'u[]@example.com' = { maildir = '/m' }", "bracket"},
+		"bad range":            {noRoutes + "[routes]\n'u[0-]@example.com' = { maildir = '/m' }", "bracket"},
+		"at sign in brackets":  {noRoutes + "[routes]\n'u[x@e]example.com' = { maildir = '/m' }", "bracket"},
+		"empty route":          {noRoutes + "[routes]\n'a@example.com' = {}", "exactly one"},
+		"two destinations":     {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', forward = 'a@example.org' }", "exactly one"},
+		"empty copy":           {noRoutes + "[routes]\n'a@example.com' = { copy = [] }", "exactly one"},
+		"copy and maildir":     {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', copy = [{ maildir = '/a' }] }", "exactly one"},
+		"bad route in a copy":  {noRoutes + "[routes]\n'a@example.com' = { copy = [{ maildir = '/a' }, { maildir = 'm' }] }", "copy[1]: maildir"},
+		"copy in a copy":       {noRoutes + "[routes]\n'a@example.com' = { copy = [{ copy = [{ maildir = '/a' }] }] }", "copy[0]"},
+		"unknown key in copy":  {noRoutes + "[routes]\n'a@example.com' = { copy = [{ mailbox = '/m' }] }", "mailbox"},
+		"unknown route key":    {noRoutes + "[routes]\n'a@example.com' = { mailbox = '/m' }", "mailbox"},
+		"relative maildir":     {noRoutes + "[routes]\n'a@example.com' = { maildir = 'm' }", "slash"},
+		"command by name":      {noRoutes + "[routes]\n'a@example.com' = { command = ['cat'] }", "slash"},
+		"bad forward":          {noRoutes + "[routes]\n'a@example.com' = { forward = 'example.org' }", "forward"},
+		"forward to itself":    {noRoutes + "[routes]\n'a@example.com' = { forward = 'b@Example.com' }", "comes back"},
+		"forward to its IDN":   {"hostname = 'mx.example.com'\ndomains = ['xn--bcher-kva.example']\n[routes]\n'a@xn--bcher-kva.example' = { forward = 'b@bücher.example' }", "comes back"},
+		"bad IDN":              {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@xn--\u00fc.example' }", "forward"},
+		"bad sender":           {noRoutes + "[routes]\n'a@example.com' = { forward = 'a@example.org', sender = 'relay' }", "sender"},
+		"sender of maildir":    {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', sender = 'a@example.com' }", "sender"},
+		"TLS of maildir":       {noRoutes + "[routes]\n'a@example.com' = { maildir = '/m', require_tls = true }", "require_tls"},
+		"smtp without a port":  {noRoutes + "[routes]\n'a@example.com' = { smtp = ['a.example'] }", "host:port"},
 		"JSON":                 {`{"hostname": "mx.example.com"}`, "line 1"},
 	}
 	for name, tt := range tests {

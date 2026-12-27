@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -34,7 +35,8 @@ func newOther(t *testing.T, faults ...smtptest.Fault) *other {
 // connect makes the relay reach o at each address of mx.example.org.
 func (w *world) connect(o *other) { w.connectAll(map[string]*other{"mx.example.org": o}) }
 
-// connectAll makes the relay reach each server by its name.
+// connectAll makes the relay reach each server by its name. The upstream has the
+// name up.example.
 func (w *world) connectAll(servers map[string]*other) {
 	d := &w.app.Router.Dialer
 	for _, o := range servers {
@@ -45,13 +47,17 @@ func (w *world) connectAll(servers map[string]*other) {
 		if o, ok := servers[host]; ok {
 			addr = o.Addr
 		}
+		if host == "up.example" {
+			addr = w.upstream.Addr
+		}
 		return new(net.Dialer).DialContext(ctx, network, addr)
 	}
 }
 
+// routes adds m to the route of the upstream.
 func routes(m map[string]config.Route) options {
 	return options{
-		config: func(c *config.Config) { c.Routes = m },
+		config: func(c *config.Config) { maps.Copy(c.Routes, m) },
 		dns:    func(r *dnstest.Resolver) { r.MX = map[string][]net.MX{"example.org": {{Host: "mx.example.org."}}} },
 	}
 }
@@ -99,7 +105,7 @@ func TestCopies(t *testing.T) {
 	dir := t.TempDir()
 	one := config.Route{SMTP: []string{"one.example:25"}}
 	two := config.Route{Forward: "alice@example.org"}
-	up := config.Route{Upstream: true}
+	up := config.Route{SMTP: []string{"up.example:25"}}
 	box := func(name string) config.Route { return config.Route{Maildir: filepath.Join(dir, name)} }
 	command := func(script string) config.Route { return config.Route{Command: []string{"/bin/sh", "-c", script}} }
 	fault := func(at smtptest.Phase, code int) []smtptest.Fault {
@@ -322,6 +328,21 @@ func TestNextDestinationAfterARefusal(t *testing.T) {
 		if err := smtptest.Cmd(c.Text, step.code, "%s", step.cmd); err != nil {
 			t.Fatalf("%q: %v", step.cmd, err)
 		}
+	}
+}
+
+// Without a route for the whole domain, only the mailboxes with a route exist.
+func TestNoRoute(t *testing.T) {
+	w := newWorld(t, options{config: func(c *config.Config) {
+		c.Routes = map[string]config.Route{"alice@example.com": c.Routes["*@*"]}
+	}})
+	for to, want := range map[string]int{"alice+x@example.com": 250, "bob@example.com": 550, "postmaster@example.com": 550} {
+		if got := w.send("a@example.net", to, good); got != want {
+			t.Errorf("%s: got %d, want %d", to, got, want)
+		}
+	}
+	if msgs := w.mail.Messages(); len(msgs) != 1 || msgs[0].Recipients[0] != "alice+x@example.com" {
+		t.Errorf("got %+v, want one message for alice", msgs)
 	}
 }
 

@@ -29,8 +29,8 @@ type MXResolver interface {
 	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
 }
 
-// Router opens transactions. Dialer holds the configuration of the upstream,
-// which also gives the timeouts and the metrics of each other destination.
+// Router opens transactions. Dialer holds what all destinations share, and the
+// router sets its addresses.
 type Router struct {
 	Config   *config.Config
 	Dialer   upstream.Dialer
@@ -50,12 +50,11 @@ type part struct {
 	recipient string // the address that the target gets
 }
 
-// Find returns the destination of rcpt. A mailbox without a route goes to the
-// upstream.
-func (r Router) Find(rcpt string) Destination {
+// Find returns the destination of rcpt. It returns false if rcpt has no route.
+func (r Router) Find(rcpt string) (Destination, bool) {
 	route, ok := r.Config.Route(rcpt)
 	if !ok {
-		route = config.Route{Upstream: true}
+		return Destination{}, false
 	}
 
 	var d Destination
@@ -73,12 +72,9 @@ func (r Router) Find(rcpt string) Destination {
 			servers++
 			p.recipient = t.Forward
 			keys = append(keys, fmt.Sprintf("forward %s %s %t", strings.ToLower(message.Domain(t.Forward)), t.Sender, r.requireTLS(t)))
-		case len(t.SMTP) > 0:
-			servers++
-			keys = append(keys, fmt.Sprintf("smtp %s %t", strings.Join(t.SMTP, " "), r.requireTLS(t)))
 		default:
 			servers++
-			keys = append(keys, "upstream")
+			keys = append(keys, fmt.Sprintf("smtp %s %t", strings.Join(t.SMTP, " "), r.requireTLS(t)))
 		}
 		d.parts = append(d.parts, p)
 	}
@@ -88,7 +84,7 @@ func (r Router) Find(rcpt string) Destination {
 		keys = append(keys, "for "+strings.ToLower(rcpt))
 	}
 	d.Key = strings.Join(keys, ", ")
-	return d
+	return d, true
 }
 
 // Begin opens a transaction with each target of d for a message from sender.
@@ -133,15 +129,20 @@ func (r Router) begin(ctx context.Context, p part, sender string) (target, error
 	return server{tx: tx}, nil
 }
 
-// Probe makes sure that the relay can reach the upstream and the destination of
-// each route. It delivers nothing.
+// Probe makes sure that the relay can reach each destination. It delivers
+// nothing.
 func (r Router) Probe(ctx context.Context) error {
 	var errs []error
-	if err := r.Dialer.Probe(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("upstream.addresses: %w", err))
+	for name, d := range r.Config.Destinations {
+		if err := r.probe(ctx, d); err != nil {
+			errs = append(errs, fmt.Errorf("destinations.%s: %w", name, err))
+		}
 	}
 	for addr, route := range r.Config.Routes {
 		for _, target := range route.Targets() {
+			if target.To != "" {
+				continue // the loop over the destinations has it
+			}
 			if err := r.probe(ctx, target); err != nil {
 				errs = append(errs, fmt.Errorf("routes: %q: %w", addr, err))
 			}
@@ -152,8 +153,6 @@ func (r Router) Probe(ctx context.Context) error {
 
 func (r Router) probe(ctx context.Context, route config.Route) error {
 	switch {
-	case route.Upstream:
-		return nil // Probe asks the upstream one time for all routes
 	case route.Maildir != "":
 		return local.Maildir(route.Maildir).Check()
 	case len(route.Command) > 0:
@@ -177,15 +176,12 @@ func (r Router) requireTLS(route config.Route) bool {
 func (r Router) dialer(ctx context.Context, route config.Route) (upstream.Dialer, error) {
 	d := r.Dialer
 	d.Config.RequireTLS = r.requireTLS(route)
-	switch {
-	case route.Forward != "":
-		addrs, err := r.exchangers(ctx, message.Domain(route.Forward))
-		if err != nil {
+	d.Addresses = route.SMTP
+	if route.Forward != "" {
+		var err error
+		if d.Addresses, err = r.exchangers(ctx, message.Domain(route.Forward)); err != nil {
 			return d, err
 		}
-		d.Config.Addresses = addrs
-	case len(route.SMTP) > 0:
-		d.Config.Addresses = route.SMTP
 	}
 	return d, nil
 }
