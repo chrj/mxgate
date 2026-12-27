@@ -88,6 +88,7 @@ mail = { smtp = ["mail.example.com:25"] }
 # "alice@example.com" = { maildir = "/var/mail/alice" }
 # "tickets@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
+# "abuse@example.com" = { to = "mail", recipient = "alice@example.com" }
 # "sales@example.com" = { smtp = ["mail.example.net:25"] }
 # "ticket-[0-9]*@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "carol@example.com" = { copy = [
