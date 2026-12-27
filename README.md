@@ -149,8 +149,7 @@ max_hops = 50
 | `limits.max_dkim_signatures` | `10` | Signatures to check in one message. |
 | `limits.read_timeout`, `limits.write_timeout` | `1m` | Time to wait for the sender. |
 | `limits.data_timeout` | `10m` | Time for the sender to send a message. |
-| `rate_limit.enabled` | `true` | Limit the connections of each IPv4 address and each IPv6 /64. |
-| `rate_limit.per_second`, `rate_limit.burst` | `1`, `20` | Connections each second, and the size of a burst. |
+| `rate_limit.*` | | See [Rate limits](#rate-limits). |
 | `headers.prefix` | `X-MXGate-` | Start of the names of the fields of the relay. |
 | `headers.authentication_results`, `headers.received_spf`, `headers.verdict` | `true` | Add the field. The relay always adds `Received`. |
 | `filter.*` | | See [Filters](#filters). |
@@ -362,7 +361,7 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 | `filter.blocked_senders` | `[]` | Addresses and domains of the envelope sender to reject. A domain also matches its subdomains. |
 | `filter.blocked_recipients` | `[]` | Addresses and domains to reject as recipients. A domain also matches its subdomains. |
 | `filter.blocked_networks` | `[]` | Networks to reject, such as `192.0.2.0/24`. |
-| `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limit. They can still send only to `domains`. |
+| `filter.trusted_networks` | `[]` | Networks that skip each filter and the rate limits. They can still send only to `domains`. |
 | `filter.rspamd.action` | `off` | See [rspamd](#rspamd). |
 | `filter.rspamd.url` | `http://127.0.0.1:11333` | Address of the normal worker of rspamd. |
 | `filter.rspamd.timeout` | `10s` | Time for each scan. Keep it longer than the `task_timeout` of rspamd, which is 8 seconds by default. |
@@ -380,6 +379,35 @@ action = "tag"
 Large public DNS resolvers do not work with many blocklists. Spamhaus, for example, refuses their queries. The relay reads such a refusal as "not listed" and writes a warning to the log. Run a resolver on the host, or set `dns.server`.
 
 If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM lookup that can change a DMARC rejection gives the sender a temporary error. An SPF lookup does the same if `filter.spf` is `reject`.
+
+### Rate limits
+
+A sender over a limit gets a temporary error. A mail server then tries again later, so the mail is late but not lost.
+
+| Key | Default | Description |
+|---|---|---|
+| `rate_limit.ipv4_prefix`, `rate_limit.ipv6_prefix` | `32`, `64` | Size of a network. The addresses of a network share its limits. |
+| `rate_limit.connections` | on, `60`, `20` | Connections of each network. |
+| `rate_limit.messages` | on, `60`, `100` | Messages of each network. |
+| `rate_limit.sender_domains` | off, `60`, `100` | Messages of each sender domain. |
+| `rate_limit.sender_domains.exceptions` | | Domains with a limit of their own. |
+
+Each limit has the keys `enabled`, `per_minute` and `burst`. A sender can send `burst` messages at one time, and then `per_minute` messages each minute:
+
+```toml
+[rate_limit.sender_domains]
+enabled = true
+per_minute = 10
+burst = 50
+
+[rate_limit.sender_domains.exceptions]
+"example.net" = { per_minute = 600, burst = 1000 }
+```
+
+- The limit for a domain counts only mail that passes SPF. Other mail can have a false sender, and it could use up the limit of a domain that did not send it. That mail counts only for its network.
+- A domain and its subdomains share one limit. For a bounce, which has no sender, the domain is the one of the HELO name.
+- A message counts at its first valid recipient. A message for recipients with [different destinations](#recipients-with-different-destinations) arrives in more than one transaction, and each one counts.
+- The counts are in memory. A restart sets them to zero.
 
 ### rspamd
 
