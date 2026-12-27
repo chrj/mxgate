@@ -255,6 +255,7 @@ func TestParseRefuses(t *testing.T) {
 		"to and maildir":       {noRoutes + "[destinations.mail]\nmaildir = '/m'\n[routes]\n'a@example.com' = { to = 'mail', maildir = '/n' }", "exactly one"},
 		"to with TLS":          {noRoutes + "[destinations.mail]\nsmtp = ['a.example:25']\n[routes]\n'a@example.com' = { to = 'mail', require_tls = false }", "require_tls"},
 		"bad destination":      {minimal + "[destinations.mail]\nsmtp = ['mail.example.com']", "destinations.mail: smtp"},
+		"destination, no name": {minimal + "[destinations]\n'' = { maildir = '/m' }", "destinations: a name is empty"},
 		"empty destination":    {minimal + "[destinations.mail]", "destinations.mail: set exactly one"},
 		"to in a destination":  {minimal + "[destinations.a]\nmaildir = '/m'\n[destinations.b]\nto = 'a'", "destinations.b"},
 		"copy in destination":  {minimal + "[destinations.b]\ncopy = [{ maildir = '/m' }]", "destinations.b"},

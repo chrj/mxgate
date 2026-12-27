@@ -517,6 +517,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for name, d := range c.Destinations {
+		if name == "" {
+			return errors.New("destinations: a name is empty, write one that a route can use in to")
+		}
 		if len(d.Copy) > 0 || d.To != "" {
 			return fmt.Errorf("destinations.%s: use copy and to only in routes", name)
 		}
