@@ -45,7 +45,7 @@ var prefixPattern = regexp.MustCompile(`^X-([A-Za-z0-9]+-)+$`)
 
 // Config is the configuration of the relay. The README describes each key.
 type Config struct {
-	Listen   string   `toml:"listen"`
+	Listen   []string `toml:"listen"`
 	Hostname string   `toml:"hostname"`
 	Greeting string   `toml:"greeting"`
 	Domains  []string `toml:"domains"`
@@ -136,10 +136,13 @@ type Outgoing struct {
 	// this value.
 	RequireTLS bool `toml:"require_tls"`
 	// MinTLSVersion is for a server that offers STARTTLS. A route can replace it.
-	MinTLSVersion  string   `toml:"min_tls_version"` // 1.2 or 1.3
-	ConnectTimeout Duration `toml:"connect_timeout"`
-	CommandTimeout Duration `toml:"command_timeout"`
-	DataTimeout    Duration `toml:"data_timeout"`
+	MinTLSVersion string `toml:"min_tls_version"` // 1.2 or 1.3
+	// LocalAddress is the address of this host that the connections come from.
+	// Without it, the system selects one.
+	LocalAddress   netip.Addr `toml:"local_address"`
+	ConnectTimeout Duration   `toml:"connect_timeout"`
+	CommandTimeout Duration   `toml:"command_timeout"`
+	DataTimeout    Duration   `toml:"data_timeout"`
 }
 
 // Version returns MinTLSVersion as a constant of crypto/tls.
@@ -357,7 +360,7 @@ func Load(path string) (*Config, error) {
 
 func defaults() *Config {
 	return &Config{
-		Listen:          ":25",
+		Listen:          []string{":25"},
 		ShutdownTimeout: Duration(30 * time.Second),
 		Log:             Log{Level: slog.LevelInfo, Format: "text"},
 		Audit:           Audit{File: "-", Format: "json"},
@@ -521,6 +524,14 @@ func lowerMailboxes(in map[string][]string) (map[string][]string, error) {
 func (c *Config) validate() error {
 	if !strings.Contains(c.Hostname, ".") {
 		return fmt.Errorf("hostname %q must be the full name of the MX host, for example mx.example.com", c.Hostname)
+	}
+	if len(c.Listen) == 0 {
+		return errors.New("listen must hold at least one address, for example \":25\"")
+	}
+	for _, addr := range c.Listen {
+		if _, port, err := net.SplitHostPort(addr); err != nil || port == "" {
+			return fmt.Errorf("listen: %q must have the form host:port, for example \":25\", \"192.0.2.1:25\" or \"[2001:db8::1]:25\"", addr)
+		}
 	}
 	if len(c.Domains) == 0 {
 		return errors.New("domains must hold at least one domain to take mail for")

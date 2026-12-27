@@ -23,6 +23,7 @@ import (
 	"github.com/chrj/mxgate/internal/audit"
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
+	"github.com/chrj/mxgate/internal/listen"
 	"github.com/chrj/mxgate/internal/metrics"
 	"github.com/chrj/mxgate/internal/monitor"
 	"github.com/chrj/mxgate/internal/relay"
@@ -125,11 +126,11 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 	srv := &smtpd.Server{TLSConfig: tlsConfig}
 	r.Install(srv)
 
-	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", cfg.Listen)
+	ln, addrs, err := listen.Open(ctx, cfg.Listen)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
+		return err
 	}
-	logger.Info("the relay started", "version", version, "listen", ln.Addr().String(),
+	logger.Info("the relay started", "version", version, "listen", addrs,
 		"hostname", cfg.Hostname, "domains", cfg.Domains, "routes", len(cfg.Routes))
 
 	var stopping atomic.Bool
@@ -152,7 +153,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 
 	select {
 	case err := <-served:
-		return fmt.Errorf("serve on %s: %w", cfg.Listen, err)
+		return fmt.Errorf("serve on %v: %w", addrs, err)
 	case <-ctx.Done():
 	}
 
@@ -165,7 +166,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		logger.Warn("the relay closed sessions that were still open, those clients send their mail again", "error", err)
 	}
 	if err := <-served; !errors.Is(err, smtpd.ErrServerClosed) {
-		return fmt.Errorf("serve on %s: %w", cfg.Listen, err)
+		return fmt.Errorf("serve on %v: %w", addrs, err)
 	}
 	return nil
 }
