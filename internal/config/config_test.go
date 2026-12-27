@@ -227,11 +227,26 @@ func TestRoutePatterns(t *testing.T) {
 const withKey = minimal + "[tls]\ncert_file = 'c'\nkey_file = 'k'\n"
 
 func TestParseRequireTLS(t *testing.T) {
-	c, err := Parse(strings.NewReader(withKey + "require_from = ['Bank.example', 'bob@example.net']\nrequire_for = ['Alice@Example.com', 'example.com', 'com']"))
+	c, err := Parse(strings.NewReader(withKey + "require_from = ['Bank.example', 'bob@example.net', 'Bücher.example', 'Eve@bücher.example']\nrequire_for = ['Alice@Example.com', 'example.com', 'com']"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(slices.Concat(c.TLS.RequireFrom, c.TLS.RequireFor), " "); got != "bank.example bob@example.net alice@example.com example.com com" {
+	if got := strings.Join(slices.Concat(c.TLS.RequireFrom, c.TLS.RequireFor), " "); got != "bank.example bob@example.net xn--bcher-kva.example eve@xn--bcher-kva.example alice@example.com example.com com" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestParseRequireTLSForAnIDN(t *testing.T) {
+	c, err := Parse(strings.NewReader(`
+		hostname = "mx.example.com"
+		domains = ["bücher.example"]
+		routes = { "*@bücher.example" = { maildir = "/m" } }
+		tls = { cert_file = "c", key_file = "k", require_for = ["bücher.example", "a@xn--bcher-kva.example"] }
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.TLS.RequireFor, " "); got != "xn--bcher-kva.example a@xn--bcher-kva.example" {
 		t.Errorf("got %s", got)
 	}
 }
@@ -251,6 +266,14 @@ func TestParseRefuses(t *testing.T) {
 		"TLS for, no key":      {minimal + "[tls]\nrequire_for = ['example.com']", "tls.require_for"},
 		"TLS from a pattern":   {withKey + "require_from = ['*@bank.example']", "tls.require_from"},
 		"TLS from an at sign":  {withKey + "require_from = ['@bank.example']", "tls.require_from"},
+		"TLS, dot at start":    {withKey + "require_from = ['.bank.example']", "tls.require_from"},
+		"TLS, dot at end":      {withKey + "require_from = ['bank.example.']", "tls.require_from"},
+		"TLS, dot in address":  {withKey + "require_from = ['a@.bank.example']", "tls.require_from"},
+		"TLS, no domain":       {withKey + "require_from = ['alice@']", "tls.require_from"},
+		"TLS, two at signs":    {withKey + "require_from = ['a@b@c.example']", "tls.require_from"},
+		"TLS, question mark":   {withKey + "require_from = ['u?@bank.example']", "tls.require_from"},
+		"TLS, brackets":        {withKey + "require_from = ['u[0-9]@bank.example']", "tls.require_from"},
+		"TLS, bad IDN":         {withKey + "require_from = ['xn--\u00fc.example']", "tls.require_from"},
 		"TLS from nobody":      {withKey + "require_from = ['']", "tls.require_from"},
 		"TLS for another":      {withKey + "require_for = ['alice@example.org']", "tls.require_for"},
 		"TLS for a subdomain":  {withKey + "require_for = ['sub.example.com']", "tls.require_for"},

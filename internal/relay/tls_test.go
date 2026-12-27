@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"net/netip"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/chrj/smtpd/v2/smtptest"
 
@@ -26,7 +28,11 @@ func (w *world) sendPlain(from, to string) int {
 	if _, _, err := c.ReadResponse(220); err != nil {
 		w.t.Fatal(err)
 	}
-	for _, cmd := range []string{"EHLO client.example.net", "MAIL FROM:<" + from + ">"} {
+	mail := "MAIL FROM:<" + from + ">"
+	if strings.ContainsFunc(from, func(r rune) bool { return r > unicode.MaxASCII }) {
+		mail += " SMTPUTF8"
+	}
+	for _, cmd := range []string{"EHLO client.example.net", mail} {
 		if err := smtptest.Cmd(c, 250, "%s", cmd); err != nil {
 			w.t.Fatal(err)
 		}
@@ -57,7 +63,7 @@ func TestRequireTLSForAll(t *testing.T) {
 			got := w.scrape()
 			for _, want := range []string{
 				`mxgate_client_tls_total{cipher="none",version="none"} 1`,
-				`mxgate_filter_matches_total{action="reject",filter="require"} 1`,
+				`mxgate_filter_matches_total{action="reject",filter="tls.require"} 1`,
 				`mxgate_recipients_total{action="rejected"} 1`,
 			} {
 				if !strings.Contains(got, want+"\n") {
@@ -85,13 +91,15 @@ func TestRequireTLSForSome(t *testing.T) {
 		"tag of a sender":     {"carol+x@example.net", "bob@example.com", 530},
 		"recipient":           {"a@example.net", "Alice@example.com", 530},
 		"tag of a recipient":  {"a@example.net", "alice+news@example.com", 530},
+		"IDN as in the DNS":   {"a@xn--bcher-kva.example", "bob@example.com", 530},
+		"IDN in Unicode":      {"a@Bücher.example", "bob@example.com", 530},
 		"bounce":              {"", "bob@example.com", 250},
 		"bounce, recipient":   {"", "alice@example.com", 530},
 	} {
 		for _, trusted := range []bool{false, true} {
 			t.Run(name, func(t *testing.T) {
 				w := newWorld(t, options{config: func(c *config.Config) {
-					c.TLS.RequireFrom = []string{"bank.example", "carol@example.net"}
+					c.TLS.RequireFrom = []string{"bank.example", "carol@example.net", "xn--bcher-kva.example"}
 					c.TLS.RequireFor = []string{"alice@example.com"}
 					if trusted {
 						c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
@@ -142,12 +150,13 @@ func TestMetricsOfTLS(t *testing.T) {
 	w.sendPlain("a@example.net", "alice@example.com")
 	w.send("a@example.net", "bob@example.com", good)
 
-	got := w.scrape()
+	// The processor of the host decides which cipher TLS uses.
+	got := regexp.MustCompile(`cipher="TLS_\w+"`).ReplaceAllString(w.scrape(), `cipher="CIPHER"`)
 	for _, want := range []string{
 		`mxgate_client_tls_total{cipher="none",version="none"} 1`,
-		`mxgate_client_tls_total{cipher="TLS_AES_128_GCM_SHA256",version="TLS 1.3"} 1`,
-		`mxgate_upstream_tls_total{cipher="TLS_AES_128_GCM_SHA256",upstream="UPSTREAM",version="TLS 1.3"} 1`,
-		`mxgate_filter_matches_total{action="reject",filter="require_for"} 1`,
+		`mxgate_client_tls_total{cipher="CIPHER",version="TLS 1.3"} 1`,
+		`mxgate_upstream_tls_total{cipher="CIPHER",upstream="UPSTREAM",version="TLS 1.3"} 1`,
+		`mxgate_filter_matches_total{action="reject",filter="tls.require_for"} 1`,
 	} {
 		if !strings.Contains(got, want+"\n") {
 			t.Errorf("%s is missing in:\n%s", want, got)

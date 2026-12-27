@@ -417,6 +417,13 @@ func Parse(r io.Reader) (*Config, error) {
 			list[i] = strings.ToLower(list[i])
 		}
 	}
+	for key, list := range map[string][]string{"tls.require_from": c.TLS.RequireFrom, "tls.require_for": c.TLS.RequireFor} {
+		for i := range list {
+			if list[i], err = ASCIIDomain(list[i]); err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+		}
+	}
 	if c.Mailboxes, err = lowerMailboxes(c.Mailboxes); err != nil {
 		return nil, err
 	}
@@ -473,10 +480,10 @@ func (r *Route) normalize() error {
 		r.Maildir = filepath.Clean(r.Maildir)
 	}
 	var err error
-	if r.Forward, err = asciiDomain(r.Forward); err != nil {
+	if r.Forward, err = ASCIIDomain(r.Forward); err != nil {
 		return fmt.Errorf("forward: %w", err)
 	}
-	if r.Sender, err = asciiDomain(r.Sender); err != nil {
+	if r.Sender, err = ASCIIDomain(r.Sender); err != nil {
 		return fmt.Errorf("sender: %w", err)
 	}
 	for i := range r.SMTP {
@@ -623,13 +630,23 @@ func (c *Config) validateRequireTLS() error {
 	}
 	for key, list := range map[string][]string{"tls.require_from": t.RequireFrom, "tls.require_for": t.RequireFor} {
 		for _, entry := range list {
-			if entry == "" || strings.HasPrefix(entry, "@") || strings.ContainsAny(entry, "* ") {
+			addr := entry
+			if !strings.Contains(entry, "@") {
+				addr = "x@" + entry
+			}
+			// The characters of a pattern are valid in an address, but the lists
+			// hold no patterns.
+			if !isAddress(addr) || strings.ContainsAny(entry, "*?[") {
 				return fmt.Errorf("%s: %q is not an address or a domain, write it as alice@example.com or example.com", key, entry)
 			}
 		}
 	}
 	for _, entry := range t.RequireFor {
 		isOwn := func(domain string) bool {
+			domain, err := ASCIIDomain(domain)
+			if err != nil {
+				return false
+			}
 			return domain == domainOf(entry) || !strings.Contains(entry, "@") && strings.HasSuffix(domain, "."+entry)
 		}
 		if !slices.ContainsFunc(c.Domains, isOwn) {
@@ -713,7 +730,7 @@ func (c *Config) validateTarget(r Route) error {
 		return fmt.Errorf("forward is %q, use an address such as alice@example.org", r.Forward)
 	}
 	isOwn := func(domain string) bool {
-		ascii, err := asciiDomain(domain)
+		ascii, err := ASCIIDomain(domain)
 		return err == nil && ascii == domainOf(r.Forward)
 	}
 	if r.Forward != "" && slices.ContainsFunc(c.Domains, isOwn) {
@@ -736,9 +753,9 @@ func (c *Config) validateTarget(r Route) error {
 	return nil
 }
 
-// asciiDomain writes the domain of addr in lower case, and an international one
+// ASCIIDomain writes the domain of addr in lower case, and an international one
 // in the form that DNS uses.
-func asciiDomain(addr string) (string, error) {
+func ASCIIDomain(addr string) (string, error) {
 	at := strings.LastIndex(addr, "@")
 	domain := addr[at+1:]
 	if !strings.ContainsFunc(domain, func(r rune) bool { return r > unicode.MaxASCII }) {

@@ -324,21 +324,34 @@ func (r *Relay) requireTLS(sender, rcpt string) error {
 	reply := smtpd.Error{Code: 530, Enhanced: smtpd.EnhancedCode{5, 7, 10}}
 	if r.Config.TLS.Require {
 		reply.Message = "This server takes mail only with encryption, use STARTTLS"
-		return r.refusal("require", reply)
+		return r.refusal("tls.require", reply)
 	}
-	if matchesAddress(r.Config.TLS.RequireFrom, sender) || matchesAddress(r.Config.TLS.RequireFrom, withoutTag(sender)) {
+	if needsTLS(r.Config.TLS.RequireFrom, sender) {
 		reply.Message = "Mail from this sender needs encryption, use STARTTLS"
-		return r.refusal("require_from", reply)
+		return r.refusal("tls.require_from", reply)
 	}
-	if matchesAddress(r.Config.TLS.RequireFor, rcpt) || matchesAddress(r.Config.TLS.RequireFor, withoutTag(rcpt)) {
+	if needsTLS(r.Config.TLS.RequireFor, rcpt) {
 		reply.Message = "Mail for this recipient needs encryption, use STARTTLS"
-		return r.refusal("require_for", reply)
+		return r.refusal("tls.require_for", reply)
 	}
 	return nil
 }
 
-// withoutTag returns alice@example.com for alice+news@example.com.
+// needsTLS reports whether the list holds addr. Neither a tag nor another form of
+// an international domain avoids the list.
+func needsTLS(list []string, addr string) bool {
+	if ascii, err := config.ASCIIDomain(addr); err == nil {
+		addr = ascii
+	}
+	return matchesAddress(list, addr) || matchesAddress(list, withoutTag(addr))
+}
+
+// withoutTag returns alice@example.com for alice+news@example.com. The empty
+// sender of a bounce stays empty.
 func withoutTag(addr string) string {
+	if !strings.Contains(addr, "@") {
+		return addr
+	}
 	domain := message.Domain(addr)
 	base, _, _ := strings.Cut(strings.TrimSuffix(addr, "@"+domain), "+")
 	return base + "@" + domain
