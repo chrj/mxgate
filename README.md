@@ -8,7 +8,7 @@ flowchart LR
 
     subgraph mxgate
         direction LR
-        filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules, rspamd"]
+        filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
         rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
         route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
         filter -->|"clean or tagged"| rewrite --> route
@@ -19,11 +19,14 @@ flowchart LR
     route --> forward["Another address"]
     route --> maildir["Maildir"]
     route --> command["Program"]
+    rspamd["<b>rspamd</b><br/>content scan<br/>(optional)"] <-->|"HTTP"| filter
 
     classDef outside fill:#57606a,stroke:#8b949e,color:#fff
     classDef filter fill:#0969da,stroke:#54aeff,color:#fff
     classDef rewrite fill:#8250df,stroke:#c297ff,color:#fff
     classDef route fill:#1a7f37,stroke:#4ac26b,color:#fff
+    classDef scan fill:#bc4c00,stroke:#fb8f44,color:#fff
+    class rspamd scan
     class sender,upstream,forward,maildir,command outside
     class filter filter
     class rewrite rewrite
