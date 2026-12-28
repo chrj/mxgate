@@ -89,6 +89,43 @@ The relay reads the certificate at the start. Restart it after each renewal. For
 systemctl restart mxgate
 ```
 
+### Container
+
+Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. In the configuration, set `audit.file` to `-`, `spool_dir` to `/tmp`, and the two paths of the certificate:
+
+```toml
+[tls]
+cert_file = "/etc/letsencrypt/live/mx.example.com/fullchain.pem"
+key_file = "/etc/letsencrypt/live/mx.example.com/privkey.pem"
+```
+
+Then start the relay:
+
+```sh
+docker run -d --name mxgate --restart unless-stopped --stop-timeout 45 \
+  --network host --user 0:0 --cap-drop ALL --cap-add NET_BIND_SERVICE \
+  --security-opt no-new-privileges --read-only --tmpfs /tmp \
+  -v /etc/mxgate:/etc/mxgate:ro \
+  -v /etc/letsencrypt:/etc/letsencrypt:ro \
+  ghcr.io/chrj/mxgate:latest
+```
+
+- CAUTION: Keep `--network host`. In another network, Docker can replace the address of the sender with one of its own. SPF, the blocklists and the rate limits then use the wrong address.
+- The relay needs `--user 0:0` and the capability to open port 25 of the host, and to read the key.
+- The files in `/tmp` do not survive a restart. If a route has a `maildir`, mount its directory. The image has no other programs, so a route with `command` needs an image of your own.
+
+| Tag | Image |
+|---|---|
+| `0.1.0` | One release. This tag does not change. |
+| `0.1` | The newest `0.1.x` release. |
+| `latest` | The newest release. |
+
+Each image has a signed attestation of its source and one with the list of its contents (SBOM). To make sure that an image comes from this repository, use the GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/chrj/mxgate:latest --owner chrj
+```
+
 ## Move your mail to the relay
 
 For Google Workspace, follow [its own guide](docs/google-workspace.md). For another upstream, do these steps in this order. Mail continues to arrive during the move.
@@ -574,11 +611,18 @@ The bars and the times cover one hour or more, so they are also useful for a dom
 make build
 make test
 make lint
+make docker
 ```
 
 The tests need no network. They run the relay between a test client and a test server that stands for the upstream.
 
 To report a fault or to send a change, read [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, read [SECURITY.md](SECURITY.md).
+
+### Releases
+
+[release-please](https://github.com/googleapis/release-please) reads the titles of the merged pull requests. It keeps a pull request for the next release, with the version and `CHANGELOG.md`. The merge of that pull request makes the tag, and the tag starts the workflow that publishes the image.
+
+Before version 1.0, a breaking change increases the second number, such as `0.1.0` to `0.2.0`.
 
 ## License
 
