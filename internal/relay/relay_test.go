@@ -660,6 +660,28 @@ func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
 	}
 }
 
+func TestGreeting(t *testing.T) {
+	for name, tt := range map[string]struct {
+		greeting, want string
+	}{
+		"default":    {"", "mx.example.com ESMTP mxgate (https://github.com/chrj/mxgate)"},
+		"configured": {"mx.example.com ESMTP hello", "mx.example.com ESMTP hello"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{config: func(c *config.Config) { c.Greeting = tt.greeting }})
+			conn, err := w.relay.DialContext(context.Background(), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := textproto.NewConn(conn)
+			defer func() { _ = c.Close() }()
+			if _, got, err := c.ReadResponse(220); err != nil || got != tt.want {
+				t.Errorf("got the greeting %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestOffersNoBinaryMIME(t *testing.T) {
 	w := newWorld(t, options{})
 	c := w.relay.Dial()

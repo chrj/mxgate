@@ -3,7 +3,7 @@
 
 listen = [":25"] # or addresses such as "192.0.2.1:25" and "[2001:db8::1]:25"
 hostname = "mx.example.com"
-greeting = "mx.example.com ESMTP ready."
+# greeting = "mx.example.com ESMTP ready."
 # The relay takes mail for these domains only. A subdomain needs its own entry.
 # Each domain needs a route.
 domains = ["example.com"]

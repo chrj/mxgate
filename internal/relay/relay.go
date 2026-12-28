@@ -96,6 +96,9 @@ func (r *Relay) Install(srv *smtpd.Server) {
 	limits := r.Config.Limits
 	srv.Hostname = r.Config.Hostname
 	srv.WelcomeMessage = r.Config.Greeting
+	if srv.WelcomeMessage == "" {
+		srv.WelcomeMessage = r.Config.Hostname + " ESMTP mxgate (https://github.com/chrj/mxgate)"
+	}
 	srv.Logger = r.Logger
 	srv.MaxConnections = limits.MaxConnections
 	srv.MaxRecipients = limits.MaxRecipients
