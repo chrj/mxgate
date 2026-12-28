@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync/atomic"
 	"syscall"
 
@@ -32,8 +33,27 @@ import (
 	"github.com/chrj/mxgate/internal/upstream"
 )
 
-// version is the release version. The build sets it with -ldflags.
-var version = "dev"
+// version is the release version. The build can set it with -ldflags. It is empty
+// in other builds, so read it with buildVersion.
+var version string
+
+// buildVersion returns the version of this binary.
+func buildVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return versionOf(version, info)
+}
+
+// versionOf returns set, or else the version that Go wrote in the binary, such as
+// the tag that go install used.
+func versionOf(set string, info *debug.BuildInfo) string {
+	if set != "" {
+		return set
+	}
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return info.Main.Version
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -57,7 +77,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if *showVersion {
-		_, err := fmt.Fprintln(stdout, version)
+		_, err := fmt.Fprintln(stdout, buildVersion())
 		return err
 	}
 
@@ -108,7 +128,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		auditOut = f
 	}
 
-	set := metrics.New(version)
+	set := metrics.New(buildVersion())
 	router.Dialer.Metrics = set
 	r := &relay.Relay{
 		Config: cfg,
@@ -130,7 +150,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 	if err != nil {
 		return err
 	}
-	logger.Info("the relay started", "version", version, "listen", addrs,
+	logger.Info("the relay started", "version", buildVersion(), "listen", addrs,
 		"hostname", cfg.Hostname, "domains", cfg.Domains, "routes", len(cfg.Routes))
 
 	var stopping atomic.Bool
