@@ -10,23 +10,23 @@ config:
   flowchart:
     wrappingWidth: 300
 ---
-flowchart TB
-    subgraph flow[" "]
+flowchart LR
+    sender["Sender"] -->|"port 25"| filter
+
+    subgraph mxgate
         direction LR
-        sender["Sender"] -->|"port 25"| filter
-        sender -.-|"◀ rejected"| filter
-        subgraph mxgate
-            filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
-            rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
-            route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
-            filter -->|"clean or tagged"| rewrite --> route
-        end
-        route --> upstream["Your mail server"]
-        route --> forward["Another address"]
-        route --> maildir["Maildir"]
-        route --> command["Program"]
+        filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
+        rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
+        route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
+        filter -->|"clean or tagged"| rewrite --> route
     end
-    flow <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
+
+    filter -.->|"rejected"| sender
+    route --> upstream["Your mail server"]
+    route --> forward["Another address"]
+    route --> maildir["Maildir"]
+    route --> command["Program"]
+    filter <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
 
     classDef outside fill:#57606a,stroke:#8b949e,color:#fff
     classDef filter fill:#0969da,stroke:#54aeff,color:#fff
@@ -39,8 +39,7 @@ flowchart TB
     class rewrite rewrite
     class route route
     style mxgate fill:none,stroke:#8b949e
-    linkStyle 1 stroke:#e5534b
-    style flow fill:none,stroke:none
+    linkStyle 3 stroke:#e5534b
 ```
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, rate limits, and a content scan with [rspamd](https://rspamd.com).
