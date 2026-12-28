@@ -7,6 +7,8 @@ An MX server that filters and rewrites the incoming mail of your domains, before
 config:
   layout: dagre
   look: classic
+  flowchart:
+    wrappingWidth: 300
 ---
 flowchart TB
     subgraph flow[" "]
