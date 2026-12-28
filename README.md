@@ -1,16 +1,50 @@
 # mxgate
 
-An MX server that stands in front of your mail server. It filters the incoming mail of your domains, writes an audit log, and relays the rest. The mail server behind it is the *upstream*. It can be a hosted service, such as Google Workspace, or a server of your own.
+An MX server that filters and rewrites the incoming mail of your domains, before it goes to your mail server. It refuses bad mail in the SMTP session, rewrites addresses, and gives each mailbox its own destination. The mail server behind it is the *upstream*. It can be a hosted service, such as Google Workspace, or a server of your own.
 
 ```mermaid
+---
+config:
+  layout: dagre
+  look: classic
+  flowchart:
+    wrappingWidth: 300
+---
 flowchart LR
-    sender["Sender"] -->|"port 25"| relay["mxgate"]
-    relay -->|"STARTTLS"| upstream["Your mail server"]
-    relay --> audit["Audit log"]
+    sender["Sender"] -->|"port 25"| filter
+
+    subgraph mxgate
+        direction LR
+        filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
+        rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
+        route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
+        filter -->|"clean or tagged"| rewrite --> route
+    end
+
+    filter -.->|"rejected"| sender
+    route --> upstream["Your mail server"]
+    route --> forward["Another address"]
+    route --> maildir["Maildir"]
+    route --> command["Program"]
+    filter <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
+
+    classDef outside fill:#57606a,stroke:#8b949e,color:#fff
+    classDef filter fill:#0969da,stroke:#54aeff,color:#fff
+    classDef rewrite fill:#8250df,stroke:#c297ff,color:#fff
+    classDef route fill:#1a7f37,stroke:#4ac26b,color:#fff
+    classDef scan fill:#bc4c00,stroke:#fb8f44,color:#fff
+    class rspamd scan
+    class sender,upstream,forward,maildir,command outside
+    class filter filter
+    class rewrite rewrite
+    class route route
+    style mxgate fill:none,stroke:#8b949e
+    linkStyle 3 stroke:#e5534b
 ```
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, rate limits, and a content scan with [rspamd](https://rspamd.com).
 - Each filter can reject a message, tag it as spam, or be off.
+- A route can replace the recipient, and the envelope sender of a forwarded message. The relay adds the results of its checks as header fields, and it does not change the body.
 - Each domain and each mailbox can have its own destination: a mail server, a Maildir, a program, or another address.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
 - Health checks and metrics for Prometheus.
