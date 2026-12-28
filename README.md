@@ -160,7 +160,7 @@ Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. [
    sudo docker compose logs -f
    ```
 
-To install a newer version, run `sudo docker compose pull`, and then `sudo docker compose up -d`.
+To install a newer version, run `sudo docker compose pull`, and then `sudo docker compose up -d`. This stays in the `0.2.x` releases. For a later one, such as `0.3.0`, first read [CHANGELOG.md](CHANGELOG.md), and then change the tag in `compose.yaml`.
 
 The relay reads the certificate at the start. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
 
@@ -175,8 +175,8 @@ docker restart -t 45 mxgate
 
 | Tag | Image |
 |---|---|
-| `0.1.0` | One release. This tag does not change. |
-| `0.1` | The newest `0.1.x` release. |
+| `0.2.0` | One release. This tag does not change. |
+| `0.2` | The newest `0.2.x` release. |
 | `latest` | The newest release. |
 
 Each image has a signed attestation of its source and one with the list of its contents (SBOM). To make sure that an image comes from this repository, use the GitHub CLI:
