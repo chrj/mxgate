@@ -108,6 +108,7 @@ mail = { smtp = ["mail.example.com:25"] }
 # "tickets@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "bob@example.com" = { forward = "bob@example.org", sender = "relay@example.com" }
 # "abuse@example.com" = { to = "mail", recipient = "alice@example.com" }
+# "postmaster@example.com" = { to = "mail", rbl = "lenient" }
 # "sales@example.com" = { smtp = ["mail.example.net:25"] }
 # "ticket-[0-9]*@example.com" = { command = ["/usr/local/bin/new-ticket"] }
 # "carol@example.com" = { copy = [
@@ -127,9 +128,15 @@ blocked_recipients = [] # addresses and domains
 blocked_networks = []   # for example "192.0.2.0/24"
 trusted_networks = []   # networks that skip each filter
 
-[filter.rbl]
-zones = [] # for example "zen.spamhaus.org"
-action = "tag"
+# DNS blocklists for the address of the sender. "reject" applies at the stage
+# "helo", "mail", "rcpt" or "data". The default is "tag", and "rcpt".
+[filter.rbl.lists]
+# "zen.spamhaus.org" = { action = "reject", stage = "rcpt" }
+# "bl.spamcop.net" = { action = "tag" }
+
+# Other actions for some recipients. A route selects them with rbl = "lenient".
+[filter.rbl.policies.lenient]
+# "zen.spamhaus.org" = "tag"
 
 [filter.rspamd]
 action = "off"

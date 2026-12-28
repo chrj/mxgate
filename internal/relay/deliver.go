@@ -114,7 +114,7 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	}
 
 	if !s.trusted {
-		reasons, refusal := r.judge(s, header, f)
+		reasons, refusal := r.judge(ctx, s, peer, header, f)
 		e.Reasons = reasons
 		if refusal != nil {
 			return refusal
@@ -189,7 +189,7 @@ type findings struct {
 
 // judge applies the filters. Each reason is a filter that tags the message.
 // The error is not nil if a filter refuses it.
-func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, error) {
+func (r *Relay) judge(ctx context.Context, s *session, peer smtpd.Peer, header message.Header, f findings) ([]string, error) {
 	cfg := r.Config.Filter
 	var reasons []string
 
@@ -232,10 +232,18 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 	if s.tx.spf.Result == check.Fail && f.dmarc.Result != check.Pass && cfg.SPF == config.Tag {
 		tag("spf", "spf=fail")
 	}
-	if len(s.rbl) > 0 {
-		r.Metrics.Filter("rbl", "tag")
+	if refusing := cfg.RBL.Refusing(config.AtData, s.tx.policy, s.rbl); len(refusing) > 0 {
+		for _, zone := range refusing {
+			reasons = append(reasons, "rbl="+zone)
+		}
+		return reasons, r.refuseListed(ctx, s, peer, config.AtData, refusing, s.tx.rcpts...)
 	}
-	for _, zone := range s.rbl {
+	tagging := cfg.RBL.Tagging(s.tx.policy, s.rbl)
+	if len(tagging) > 0 {
+		r.Metrics.Filter("rbl", "tag")
+		r.logListed(ctx, s, peer, "rbl tagged", config.AtData, tagging, s.tx.rcpts)
+	}
+	for _, zone := range tagging {
 		reasons = append(reasons, "rbl="+zone)
 	}
 	if s.clientName == "" && cfg.NoReverseDNS == config.Tag {

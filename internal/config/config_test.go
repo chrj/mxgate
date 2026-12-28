@@ -276,6 +276,68 @@ func TestParseBlockLists(t *testing.T) {
 	}
 }
 
+func TestParseBlocklists(t *testing.T) {
+	c, err := Parse(strings.NewReader(noRoutes + `
+[filter.rbl.lists]
+"Zen.example.org." = {}
+"dul.example.org" = { action = "reject", stage = "data" }
+"off.example.org" = { action = "off" }
+"unused.example.org" = { action = "off" }
+[filter.rbl.policies.lenient]
+"DUL.example.org" = "tag"
+"off.example.org" = "tag"
+[destinations.mail]
+smtp = ["mail.example.com:25"]
+[routes]
+"*@example.com" = { to = "mail" }
+"abuse@example.com" = { to = "mail", rbl = "lenient" }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbl := c.Filter.RBL
+	if want := []string{"dul.example.org", "off.example.org", "zen.example.org"}; !slices.Equal(rbl.Zones(), want) {
+		t.Errorf("zones: got %v, want %v", rbl.Zones(), want)
+	}
+	if got := rbl.Lists["zen.example.org"]; got.Action != "tag" || got.Stage != "rcpt" {
+		t.Errorf("defaults: got %+v, want tag at rcpt", got)
+	}
+	for rcpt, want := range map[string]Action{"user@example.com": "reject", "abuse@example.com": "tag"} {
+		route, _ := c.Route(rcpt)
+		if got := rbl.Action(route.RBL, "dul.example.org"); got != want {
+			t.Errorf("%s: got the action %q, want %q", rcpt, got, want)
+		}
+	}
+}
+
+func TestParseRefusesBlocklists(t *testing.T) {
+	const list = "[filter.rbl.lists]\n'bl.example' = { action = 'reject' }\n"
+	const early = "[filter.rbl.lists]\n'bl.example' = { action = 'reject', stage = 'helo' }\n"
+	tests := map[string]struct{ in, want string }{
+		"bad action":             {minimal + "[filter.rbl.lists]\n'bl.example' = { action = 'refuse' }", `the action of "bl.example" is "refuse"`},
+		"bad stage":              {minimal + "[filter.rbl.lists]\n'bl.example' = { stage = 'connect' }", `the stage of "bl.example" is "connect"`},
+		"bad zone":               {minimal + "[filter.rbl.lists]\n'zen' = {}", `"zen" is not a DNS zone`},
+		"zone with a pattern":    {minimal + "[filter.rbl.lists]\n'*.bl.example' = {}", `"*.bl.example" is not a DNS zone`},
+		"zone with an at sign":   {minimal + "[filter.rbl.lists]\n'a@bl.example' = {}", `"a@bl.example" is not a DNS zone`},
+		"zone without quotes":    {minimal + "[filter.rbl.lists]\nbl.example = {}", "unknown key filter.rbl.lists.bl"},
+		"zone two times":         {minimal + "[filter.rbl.lists]\n'bl.example' = {}\n'BL.example.' = {}", "two times"},
+		"policy, bad action":     {minimal + list + "[filter.rbl.policies.x]\n'bl.example' = 'refuse'", `filter.rbl.policies.x: the action of "bl.example" is "refuse"`},
+		"policy, unknown list":   {minimal + list + "[filter.rbl.policies.x]\n'other.example' = 'tag'", `"other.example" is not in filter.rbl.lists`},
+		"policy, early stage":    {minimal + early + "[filter.rbl.policies.x]\n'bl.example' = 'tag'", `at the stage "helo" of "bl.example"`},
+		"unknown policy":         {noRoutes + "[routes]\n'*@example.com' = { smtp = ['mail.example.com:25'], rbl = 'x' }", `rbl is "x"`},
+		"policy in a copy":       {noRoutes + list + "[filter.rbl.policies.x]\n[routes]\n'*@example.com' = { copy = [{ maildir = '/a', rbl = 'x' }] }", "move rbl out of the copy"},
+		"policy in destinations": {minimal + list + "[filter.rbl.policies.x]\n[destinations.a]\nmaildir = '/a'\nrbl = 'x'", "use rbl only in routes"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(strings.NewReader(tt.in))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got the error %v, want one with %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseRecipient(t *testing.T) {
 	c, err := Parse(strings.NewReader(noRoutes + `
 		[destinations]
