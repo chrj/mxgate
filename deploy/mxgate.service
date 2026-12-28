@@ -1,5 +1,5 @@
 [Unit]
-Description=Mail relay in front of a mail server
+Description=Filtering MX proxy for incoming mail
 Documentation=https://github.com/chrj/mxgate
 Wants=network-online.target
 After=network-online.target
