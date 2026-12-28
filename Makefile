@@ -1,6 +1,6 @@
 BINARY_NAME=mxgate
 
-.PHONY: build test lint
+.PHONY: build test lint docker
 
 build:
 	@go build -o bin/$(BINARY_NAME) ./cmd/$(BINARY_NAME)
@@ -11,3 +11,5 @@ test:
 lint:
 	@golangci-lint run ./...
 
+docker:
+	@docker build -t $(BINARY_NAME) .
