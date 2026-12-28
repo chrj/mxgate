@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync/atomic"
 	"syscall"
 
@@ -32,8 +33,20 @@ import (
 	"github.com/chrj/mxgate/internal/upstream"
 )
 
-// version is the release version. The build sets it with -ldflags.
-var version = "dev"
+// version is the release version. The build can set it with -ldflags.
+var version string
+
+// versionOf returns set, or else the version that Go wrote in the binary, such as
+// the tag that go install used.
+func versionOf(set string, info *debug.BuildInfo) string {
+	if set != "" {
+		return set
+	}
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return info.Main.Version
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -56,6 +69,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	info, _ := debug.ReadBuildInfo()
+	version := versionOf(version, info)
 	if *showVersion {
 		_, err := fmt.Fprintln(stdout, version)
 		return err
