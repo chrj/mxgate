@@ -206,6 +206,7 @@ func TestBlocklistsBeforeTheRecipient(t *testing.T) {
 			if n := len(w.upstream.Sessions()); n != 0 {
 				t.Errorf("the relay opened %d sessions with the upstream, want 0", n)
 			}
+			_ = c.Close() // events waits for the end of the session
 			events := w.events()
 			if tt.stage == "" {
 				if len(events) != 0 {
