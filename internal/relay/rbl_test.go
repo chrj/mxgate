@@ -223,7 +223,7 @@ func TestBlocklistsBeforeTheRecipient(t *testing.T) {
 // Each line of the log about a refusal or a tag holds what the relay knows at
 // that stage.
 func TestBlocklistsLog(t *testing.T) {
-	const refused, tagged = "a block list refused the client", "a block list tagged the message"
+	const refused, tagged = "rbl refusal", "rbl tagged"
 	type line struct {
 		Msg        string
 		Session    string

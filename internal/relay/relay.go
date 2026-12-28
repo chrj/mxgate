@@ -469,7 +469,7 @@ func (r *Relay) sameVerdict(s *session, a, b string) bool {
 
 // refuseListed logs and returns the reply for a client that zones refuse.
 func (r *Relay) refuseListed(ctx context.Context, s *session, peer smtpd.Peer, stage config.Stage, zones []string, rcpts ...string) error {
-	r.logListed(ctx, s, peer, "a block list refused the client", stage, zones, rcpts)
+	r.logListed(ctx, s, peer, "rbl refusal", stage, zones, rcpts)
 	return r.refusal("rbl", blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(zones, ", "))))
 }
 

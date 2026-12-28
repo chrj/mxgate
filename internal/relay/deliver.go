@@ -241,7 +241,7 @@ func (r *Relay) judge(ctx context.Context, s *session, peer smtpd.Peer, header m
 	tagging := cfg.RBL.Tagging(s.tx.policy, s.rbl)
 	if len(tagging) > 0 {
 		r.Metrics.Filter("rbl", "tag")
-		r.logListed(ctx, s, peer, "a block list tagged the message", config.AtData, tagging, s.tx.rcpts)
+		r.logListed(ctx, s, peer, "rbl tagged", config.AtData, tagging, s.tx.rcpts)
 	}
 	for _, zone := range tagging {
 		reasons = append(reasons, "rbl="+zone)
