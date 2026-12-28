@@ -142,7 +142,7 @@ max_hops = 50
 | `dns.timeout` | `10s` | Time for each check, with all of its lookups. |
 | `limits.max_connections` | `100` | Open connections. |
 | `limits.max_recipients` | `100` | Recipients of one message. |
-| `limits.max_rejected_recipients` | `10` | Refused recipients before the relay closes the session. |
+| `limits.max_rejected_recipients` | `10` | Refused recipients before the relay closes the session. A refusal of a [blocklist](#blocklists) at `helo` or `mail` also counts. |
 | `limits.max_message_bytes` | `52428800` | Size of a message, with the `<CRLF>` of each line. |
 | `limits.max_header_bytes` | `524288` | Size of a header. |
 | `limits.max_hops` | `100` | `Received` fields in a message. More of them mean a mail loop. |
@@ -212,8 +212,9 @@ A route can also have these keys:
 | `sender` | Only for `forward`: the envelope sender of the forwarded message. |
 | `recipient` | Only for `smtp`, and for `to` if that destination has `smtp`: the address that the server gets as the recipient. See [Role addresses](#role-addresses). |
 | `require_tls`, `min_tls_version` | Only for `forward` and `smtp`: replace the values of `outgoing`. |
+| `rbl` | The name of a policy for the [blocklists](#blocklists). A route in a `copy` cannot have it. |
 
-An entry in `destinations` has the same keys as a route, but not `to` and `copy`. A route with `to` can have only `recipient` as another key.
+An entry in `destinations` has the same keys as a route, but not `to`, `copy` and `rbl`. A route with `to` can have only `recipient` and `rbl` as other keys.
 
 - The filters come first, also for a mailbox with a route.
 - A route for `alice` also takes mail for `alice+news`, if no other route matches that address better. See [Patterns](#patterns).
@@ -355,7 +356,7 @@ The action of a filter is `off`, `tag` or `reject`. `tag` relays the message wit
 |---|---|---|
 | `filter.dmarc` | `reject` | `reject` obeys the policy of the domain in `From`: `p=reject` rejects, and `p=quarantine` tags. `tag` tags in both cases. |
 | `filter.spf` | `tag` | Matches the SPF result `fail`. `tag` does not apply if DMARC passes, because a forwarder breaks SPF. |
-| `filter.rbl.zones`, `filter.rbl.action` | none, `tag` | DNS blocklists for the address of the sender, for example `zen.spamhaus.org`. The log shows each connection from a listed address. |
+| `filter.rbl.lists`, `filter.rbl.policies` | none | DNS blocklists for the address of the sender. See [Blocklists](#blocklists). |
 | `filter.no_reverse_dns` | `off` | Matches an address without a reverse name that resolves back to it. |
 | `filter.malformed` | `tag` | Matches a header that is not valid, and one without exactly one author domain. |
 | `filter.blocked_senders` | `[]` | Addresses and domains of the envelope sender to reject. A domain also matches its subdomains. |
@@ -375,6 +376,41 @@ header = "Subject"
 pattern = '(?i)\bfree money\b'
 action = "tag"
 ```
+
+#### Blocklists
+
+The relay asks each blocklist in `filter.rbl.lists` about the address of the sender, at the start of the connection. The key is the DNS zone of the list. A zone holds dots, so write it in quotation marks:
+
+```toml
+[filter.rbl.lists]
+"zen.spamhaus.org" = { action = "reject", stage = "rcpt" }
+"bl.spamcop.net" = { action = "tag" }
+
+[filter.rbl.policies.lenient]
+"zen.spamhaus.org" = "tag"
+
+[routes]
+"alice@example.com" = { to = "mail" }
+"postmaster@example.com" = { to = "mail", rbl = "lenient" }
+"*@example.net" = { to = "mail", rbl = "lenient" }
+```
+
+`action` is `off`, `tag` or `reject`, and the default is `tag`. If a sender is in more than one list, `reject` wins. The log shows each connection from a listed address.
+
+`stage` says when `reject` applies. It has no effect on `tag`:
+
+| Stage | The relay refuses | The audit log also holds |
+|---|---|---|
+| `helo` | The greeting | |
+| `mail` | The sender | The sender address |
+| `rcpt` (default) | Each recipient | The sender and the recipient |
+| `data` | The message, after it arrived | The sender, all recipients, the `Message-ID`, and the DKIM and DMARC results |
+
+A policy replaces the actions of the lists that it names. The other lists keep their own actions. A route selects a policy with `rbl`, and a route without `rbl` uses the actions in `filter.rbl.lists`.
+
+- The relay does not know the recipient at `helo` and `mail`. A policy thus cannot name a list with one of these stages.
+- A sender that is in a list by mistake can still write to an address with a lenient policy. Use one for `postmaster` and `abuse`.
+- A message has one verdict and one reply. If the policies of two recipients give different results for a listed sender, the second recipient gets `452`. The sender then sends the message to it in a new transaction.
 
 Large public DNS resolvers do not work with many blocklists. Spamhaus, for example, refuses their queries. The relay reads such a refusal as "not listed" and writes a warning to the log. Run a resolver on the host, or set `dns.server`.
 
@@ -435,7 +471,7 @@ The relay does not know which messages your users mark as spam. The Bayes filter
 
 ## Audit log
 
-Each line is one record of `log/slog`, by default as a JSON object. `msg` holds the stage and the action, for example `message accepted`. `stage` is `connection`, `recipient` or `message`. `action` is one of these values:
+Each line is one record of `log/slog`, by default as a JSON object. `msg` holds the stage and the action, for example `message accepted`. `stage` is `connection`, `helo`, `sender`, `recipient` or `message`. `action` is one of these values:
 
 | Action | Meaning |
 |---|---|
