@@ -19,7 +19,7 @@ flowchart LR
     route --> forward["Another address"]
     route --> maildir["Maildir"]
     route --> command["Program"]
-    rspamd["<b>rspamd</b><br/>content scan<br/>(optional)"] <-->|"HTTP"| filter
+    filter <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
 
     classDef outside fill:#57606a,stroke:#8b949e,color:#fff
     classDef filter fill:#0969da,stroke:#54aeff,color:#fff
