@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/chrj/mxgate/compare/v0.1.0...v0.1.1) (2026-12-28)
+
+
+### Documentation
+
+* run the container with Docker Compose ([#26](https://github.com/chrj/mxgate/issues/26)) ([e4fbdf6](https://github.com/chrj/mxgate/commit/e4fbdf6822af57c329d6bb72c995196e6fb10e0b))
+* show filtering and rewriting in the README diagram ([#27](https://github.com/chrj/mxgate/issues/27)) ([b623a02](https://github.com/chrj/mxgate/commit/b623a0251a9b0f0bf7631439d3a5373d757143cc))
+
 ## 0.1.0 (2026-12-28)
 
 The first release of mxgate, an MX server that filters the incoming mail of your domains and relays it to your mail server.
