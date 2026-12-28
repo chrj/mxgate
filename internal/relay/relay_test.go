@@ -85,7 +85,7 @@ func newWorld(t *testing.T, o options) *world {
 	cfg, err := config.Parse(strings.NewReader(`
 		hostname = "mx.example.com"
 		domains = ["example.com"]
-		filter.rbl.zones = ["bl.example"]
+		filter.rbl.lists."bl.example".action = "tag"
 		[destinations.mail]
 		smtp = ["` + w.upstream.Addr + `"]
 		[routes]
@@ -298,9 +298,11 @@ func TestFiltersHideTheMailboxes(t *testing.T) {
 		}, code: 554},
 		"blocked sender": {config: func(c *config.Config) { c.Filter.BlockedSenders = []string{"example.net"} }, code: 554},
 		"listed": {
-			config: func(c *config.Config) { c.Filter.RBL.Action = config.Reject },
-			dns:    func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} },
-			code:   554,
+			config: func(c *config.Config) {
+				c.Filter.RBL.Lists = map[string]config.Blocklist{"bl.example": {Action: config.Reject, Stage: config.AtRcpt}}
+			},
+			dns:  func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} },
+			code: 554,
 		},
 		"no reverse name": {
 			config: func(c *config.Config) { c.Filter.NoReverseDNS = config.Reject },
@@ -358,7 +360,6 @@ func TestFilters(t *testing.T) {
 		"SPF fail":                  {options{}, "a@forwarded.example", good, 250, "spam (spf=fail)"},
 		"SPF fail, reject":          {options{config: func(c *config.Config) { c.Filter.SPF = config.Reject }}, "a@forwarded.example", good, 550, ""},
 		"listed":                    {options{dns: listed}, "a@example.net", good, 250, "spam (rbl=bl.example)"},
-		"listed, reject":            {options{dns: listed, config: func(c *config.Config) { c.Filter.RBL.Action = config.Reject }}, "a@example.net", good, 554, ""},
 		"listed, trusted": {options{dns: listed, config: func(c *config.Config) {
 			c.Filter.TrustedNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.7/32")}
 		}}, "a@example.net", good, 250, "clean"},

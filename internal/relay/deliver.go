@@ -232,10 +232,17 @@ func (r *Relay) judge(s *session, header message.Header, f findings) ([]string, 
 	if s.tx.spf.Result == check.Fail && f.dmarc.Result != check.Pass && cfg.SPF == config.Tag {
 		tag("spf", "spf=fail")
 	}
-	if len(s.rbl) > 0 {
+	if refusing := cfg.RBL.Refusing(config.AtData, s.tx.policy, s.rbl); len(refusing) > 0 {
+		for _, zone := range refusing {
+			reasons = append(reasons, "rbl="+zone)
+		}
+		return reasons, r.refusal("rbl", listed(s, refusing))
+	}
+	tagging := cfg.RBL.Tagging(s.tx.policy, s.rbl)
+	if len(tagging) > 0 {
 		r.Metrics.Filter("rbl", "tag")
 	}
-	for _, zone := range s.rbl {
+	for _, zone := range tagging {
 		reasons = append(reasons, "rbl="+zone)
 	}
 	if s.clientName == "" && cfg.NoReverseDNS == config.Tag {

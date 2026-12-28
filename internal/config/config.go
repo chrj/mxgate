@@ -176,6 +176,9 @@ type Route struct {
 	// values of Outgoing apply.
 	RequireTLS    *bool  `toml:"require_tls"`
 	MinTLSVersion string `toml:"min_tls_version"`
+	// RBL is the name of an entry in the Policies of Filter.RBL. Without it, the
+	// actions of the lists apply. Only a route of a mailbox can have it.
+	RBL string `toml:"rbl"`
 }
 
 // Targets returns the routes that each get the message: the ones of Copy, or r
@@ -355,8 +358,140 @@ type Rspamd struct {
 
 // RBL holds the DNS blocklists that the relay asks about a client address.
 type RBL struct {
-	Zones  []string `toml:"zones"`
-	Action Action   `toml:"action"`
+	// Lists holds each blocklist by the name of its DNS zone.
+	Lists map[string]Blocklist `toml:"lists"`
+	// Policies holds other actions for some lists. A route selects a policy by
+	// its name.
+	Policies map[string]map[string]Action `toml:"policies"`
+}
+
+// Blocklist says what the relay does with a client that the list holds. Without
+// a value, Action is Tag and Stage is AtRcpt.
+type Blocklist struct {
+	Action Action `toml:"action"`
+	// Stage is the point at which Reject applies. Tag always applies to the
+	// message.
+	Stage Stage `toml:"stage"`
+}
+
+// Stage is a point in the SMTP session.
+type Stage string
+
+// The stages, in the order of the session. AtData is after the message arrived.
+const (
+	AtHelo Stage = "helo"
+	AtMail Stage = "mail"
+	AtRcpt Stage = "rcpt"
+	AtData Stage = "data"
+)
+
+// Zones returns the lists to ask, in alphabetical order. It leaves out each list
+// that no route uses.
+func (b RBL) Zones() []string {
+	var zones []string
+	for zone, list := range b.Lists {
+		used := list.Action != Off
+		for _, policy := range b.Policies {
+			action, ok := policy[zone]
+			used = used || ok && action != Off
+		}
+		if used {
+			zones = append(zones, zone)
+		}
+	}
+	slices.Sort(zones)
+	return zones
+}
+
+// Action returns the action of the list zone under the policy. The policy can be
+// empty.
+func (b RBL) Action(policy, zone string) Action {
+	return cmp.Or(b.Policies[policy][zone], b.Lists[zone].Action)
+}
+
+// Refusing returns the zones that refuse a client at stage under the policy.
+func (b RBL) Refusing(stage Stage, policy string, zones []string) []string {
+	var refusing []string
+	for _, zone := range zones {
+		if b.Lists[zone].Stage == stage && b.Action(policy, zone) == Reject {
+			refusing = append(refusing, zone)
+		}
+	}
+	return refusing
+}
+
+// Tagging returns the zones that tag a message under the policy.
+func (b RBL) Tagging(policy string, zones []string) []string {
+	var tagging []string
+	for _, zone := range zones {
+		if b.Action(policy, zone) == Tag {
+			tagging = append(tagging, zone)
+		}
+	}
+	return tagging
+}
+
+// normalize gives each zone the form that the relay compares, and sets the
+// defaults.
+func (b *RBL) normalize() error {
+	lists, err := lowerZones(b.Lists)
+	if err != nil {
+		return fmt.Errorf("filter.rbl.lists: %w", err)
+	}
+	for zone, list := range lists {
+		lists[zone] = Blocklist{Action: cmp.Or(list.Action, Tag), Stage: cmp.Or(list.Stage, AtRcpt)}
+	}
+	b.Lists = lists
+	for name, policy := range b.Policies {
+		if b.Policies[name], err = lowerZones(policy); err != nil {
+			return fmt.Errorf("filter.rbl.policies.%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func lowerZones[V any](in map[string]V) (map[string]V, error) {
+	out := make(map[string]V, len(in))
+	for zone, v := range in {
+		zone = strings.ToLower(strings.TrimSuffix(zone, "."))
+		if _, ok := out[zone]; ok {
+			return nil, fmt.Errorf("%q is there two times, remove one of them", zone)
+		}
+		out[zone] = v
+	}
+	return out, nil
+}
+
+func (b RBL) validate() error {
+	for zone, list := range b.Lists {
+		if !strings.Contains(zone, ".") || !isAddress("x@"+zone) {
+			return fmt.Errorf("filter.rbl.lists: %q is not a DNS zone, write its whole name in quotation marks, such as \"zen.spamhaus.org\"", zone)
+		}
+		if !isAction(list.Action) {
+			return fmt.Errorf("filter.rbl.lists: the action of %q is %q, use %q, %q or %q", zone, list.Action, Off, Tag, Reject)
+		}
+		if !slices.Contains([]Stage{AtHelo, AtMail, AtRcpt, AtData}, list.Stage) {
+			return fmt.Errorf("filter.rbl.lists: the stage of %q is %q, use %q, %q, %q or %q", zone, list.Stage, AtHelo, AtMail, AtRcpt, AtData)
+		}
+	}
+	for name, policy := range b.Policies {
+		if name == "" {
+			return errors.New("filter.rbl.policies: a name is empty, write one that a route can use in rbl")
+		}
+		for zone, action := range policy {
+			list, ok := b.Lists[zone]
+			if !ok {
+				return fmt.Errorf("filter.rbl.policies.%s: %q is not in filter.rbl.lists, add it there or correct its name", name, zone)
+			}
+			if list.Stage == AtHelo || list.Stage == AtMail {
+				return fmt.Errorf("filter.rbl.policies.%s: the relay does not know the recipient at the stage %q of %q, set that stage to %q or %q, or remove the list from the policy", name, list.Stage, zone, AtRcpt, AtData)
+			}
+			if !isAction(action) {
+				return fmt.Errorf("filter.rbl.policies.%s: the action of %q is %q, use %q, %q or %q", name, zone, action, Off, Tag, Reject)
+			}
+		}
+	}
+	return nil
 }
 
 // HeaderRule matches a header field against a regular expression.
@@ -424,7 +559,6 @@ func defaults() *Config {
 		Filter: Filter{
 			SPF:          Tag,
 			DMARC:        Reject,
-			RBL:          RBL{Action: Tag},
 			NoReverseDNS: Off,
 			Malformed:    Tag,
 			// rspamd stops a scan after 8 seconds by default.
@@ -471,6 +605,9 @@ func Parse(r io.Reader) (*Config, error) {
 		}
 		c.Destinations[name] = d
 	}
+	if err := c.Filter.RBL.normalize(); err != nil {
+		return nil, err
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -491,6 +628,7 @@ func (c *Config) resolve(r Route) Route {
 	d := c.Destinations[r.To]
 	d.To = r.To
 	d.Recipient = cmp.Or(r.Recipient, d.Recipient)
+	d.RBL = r.RBL
 	return d
 }
 
@@ -589,6 +727,9 @@ func (c *Config) validate() error {
 		}
 		if len(d.Copy) > 0 || d.To != "" {
 			return fmt.Errorf("destinations.%s: use copy and to only in routes", name)
+		}
+		if d.RBL != "" {
+			return fmt.Errorf("destinations.%s: use rbl only in routes", name)
 		}
 		if err := c.validateTarget(d); err != nil {
 			return fmt.Errorf("destinations.%s: %w", name, err)
@@ -753,12 +894,19 @@ func (c *Config) validateRoute(addr string, r Route) error {
 		return errors.New("write a whole address, such as alice@example.com or *@example.com, with a domain that is in domains")
 	}
 
+	if _, ok := c.Filter.RBL.Policies[r.RBL]; r.RBL != "" && !ok {
+		return fmt.Errorf("rbl is %q, and filter.rbl.policies holds no such name", r.RBL)
+	}
+
 	if err := c.validateTarget(r); err != nil {
 		return err
 	}
 	for i, target := range r.Copy {
 		if len(target.Copy) > 0 {
 			return fmt.Errorf("copy[%d]: put the routes of the inner copy in the outer one", i)
+		}
+		if target.RBL != "" {
+			return fmt.Errorf("copy[%d]: move rbl out of the copy and into the route, because it applies to the recipient", i)
 		}
 		if err := c.validateTarget(target); err != nil {
 			return fmt.Errorf("copy[%d]: %w", i, err)
@@ -925,7 +1073,6 @@ func (f *Filter) validate() error {
 	}{
 		{"filter.spf", f.SPF},
 		{"filter.dmarc", f.DMARC},
-		{"filter.rbl.action", f.RBL.Action},
 		{"filter.no_reverse_dns", f.NoReverseDNS},
 		{"filter.malformed", f.Malformed},
 		{"filter.rspamd.action", f.Rspamd.Action},
@@ -940,9 +1087,11 @@ func (f *Filter) validate() error {
 		}{fmt.Sprintf("filter.header_rules[%d].action", i), rule.Action})
 	}
 	for _, a := range actions {
-		if !slices.Contains([]Action{Off, Tag, Reject}, a.action) {
+		if !isAction(a.action) {
 			return fmt.Errorf("%s is %q, use %q, %q or %q", a.key, a.action, Off, Tag, Reject)
 		}
 	}
-	return nil
+	return f.RBL.validate()
 }
+
+func isAction(a Action) bool { return slices.Contains([]Action{Off, Tag, Reject}, a) }

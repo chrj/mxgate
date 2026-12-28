@@ -28,7 +28,7 @@ const (
 // Event is one record of the audit log. It holds no subject and no content.
 type Event struct {
 	Time time.Time
-	// Stage is "connection", "recipient" or "message".
+	// Stage is "connection", "helo", "sender", "recipient" or "message".
 	Stage   string
 	Action  Action
 	Session string
