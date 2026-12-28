@@ -9,7 +9,7 @@ flowchart LR
     relay --> audit["Audit log"]
 ```
 
-- Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, a rate limit, and a content scan with [rspamd](https://rspamd.com).
+- Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, rate limits, and a content scan with [rspamd](https://rspamd.com).
 - Each filter can reject a message, tag it as spam, or be off.
 - Each domain and each mailbox can have its own destination: a mail server, a Maildir, a program, or another address.
 - The audit log has one record for each decision. Both logs use `log/slog`, as JSON or as text.
@@ -41,6 +41,8 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
 
 ## Requirements
 
+- Linux with systemd for the installation in this document. mxgate itself also runs without systemd.
+- [Go](https://go.dev/dl/) 1.27 or later, to build the binary.
 - A host with a static public IP address and a reverse DNS name. If the relay sends over IPv6, that address also needs one, or servers such as Gmail can refuse the mail. `outgoing.local_address` selects the address.
 - Port 25 open for incoming connections, and for outgoing connections if the upstream uses it. Many hosting providers block outgoing connections to port 25.
 - A TLS certificate for the name of the host.
@@ -49,16 +51,25 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
 
 ## Installation
 
-1. Build the binary and install it.
+1. Get the source, build the binary and install it.
 
    ```sh
-   go install github.com/chrj/mxgate/cmd/mxgate@latest
-   sudo install "$(go env GOPATH)/bin/mxgate" /usr/local/bin/
+   git clone https://github.com/chrj/mxgate.git
+   cd mxgate
+   make build
+   sudo install bin/mxgate /usr/local/bin/
    ```
 
-2. Copy `config.example.toml` to `/etc/mxgate/config.toml`. Set `hostname`, `greeting`, `domains`, `destinations` and `routes`.
-3. Copy `deploy/mxgate.service` to `/etc/systemd/system/`. Set the two certificate paths.
-4. Copy `deploy/logrotate.conf` to `/etc/logrotate.d/mxgate`.
+2. Copy the configuration, the systemd unit and the logrotate file.
+
+   ```sh
+   sudo install -D -m 644 config.example.toml /etc/mxgate/config.toml
+   sudo install -m 644 deploy/mxgate.service /etc/systemd/system/
+   sudo install -m 644 deploy/logrotate.conf /etc/logrotate.d/mxgate
+   ```
+
+3. In `/etc/mxgate/config.toml`, set `hostname`, `greeting`, `domains`, `destinations` and `routes`.
+4. In `/etc/systemd/system/mxgate.service`, set the two certificate paths.
 5. Start the relay.
 
    ```sh
@@ -566,6 +577,8 @@ make lint
 ```
 
 The tests need no network. They run the relay between a test client and a test server that stands for the upstream.
+
+To report a fault or to send a change, read [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, read [SECURITY.md](SECURITY.md).
 
 ## License
 
