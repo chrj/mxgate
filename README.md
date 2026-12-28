@@ -3,23 +3,23 @@
 An MX server that filters and rewrites the incoming mail of your domains, before it goes to your mail server. It refuses bad mail in the SMTP session, rewrites addresses, and gives each mailbox its own destination. The mail server behind it is the *upstream*. It can be a hosted service, such as Google Workspace, or a server of your own.
 
 ```mermaid
-flowchart LR
-    sender["Sender"] -->|"port 25"| filter
-
-    subgraph mxgate
+flowchart TB
+    subgraph flow[" "]
         direction LR
-        filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
-        rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
-        route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
-        filter -->|"clean or tagged"| rewrite --> route
+        sender["Sender"] -->|"port 25"| filter
+        sender -.-|"◀ rejected"| filter
+        subgraph mxgate
+            filter["<b>Filter</b><br/>SPF, DKIM, DMARC<br/>blocklists, rate limits<br/>header rules"]
+            rewrite["<b>Rewrite</b><br/>recipient, sender<br/>added header fields"]
+            route["<b>Route</b><br/>by mailbox, domain<br/>or pattern"]
+            filter -->|"clean or tagged"| rewrite --> route
+        end
+        route --> upstream["Your mail server"]
+        route --> forward["Another address"]
+        route --> maildir["Maildir"]
+        route --> command["Program"]
     end
-
-    filter -.->|"rejected"| sender
-    route --> upstream["Your mail server"]
-    route --> forward["Another address"]
-    route --> maildir["Maildir"]
-    route --> command["Program"]
-    filter <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
+    flow <-->|"HTTP"| rspamd["<b>rspamd</b><br/>content scan (optional)"]
 
     classDef outside fill:#57606a,stroke:#8b949e,color:#fff
     classDef filter fill:#0969da,stroke:#54aeff,color:#fff
@@ -32,7 +32,8 @@ flowchart LR
     class rewrite rewrite
     class route route
     style mxgate fill:none,stroke:#8b949e
-    linkStyle 3 stroke:#e5534b
+    linkStyle 1 stroke:#e5534b
+    style flow fill:none,stroke:none
 ```
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, rate limits, and a content scan with [rspamd](https://rspamd.com).
