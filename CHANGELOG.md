@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0 (2026-12-28)
+
+The first release of mxgate, an MX server that filters the incoming mail of your domains and relays it to your mail server.
+
+### Features
+
+* **Filters:** SPF, DMARC with DKIM, DNS blocklists, reverse DNS, blocked addresses and networks, header rules, and a content scan with rspamd. Most filters can reject a message, tag it as spam, or be off.
+* **Blocklists:** each list has its own action, and its own stage of the SMTP session. A route can use a different policy.
+* **Rate limits:** for each client network and for each sender domain that passes SPF.
+* **Routes:** each domain, mailbox or address pattern can have its own destination: a mail server, a Maildir, a program, or another address. A route can also copy a message to more destinations.
+* **Unknown recipients:** the relay refuses unknown domains and mailboxes before it takes the message.
+* **Encryption:** STARTTLS in each direction. You can require TLS for all clients, or for some senders, recipients and destinations.
+* **No queue:** the sender gets the answer of your mail server in the same session, so the relay sends no bounces.
+* **Logs and metrics:** an audit log with one record for each decision, health checks, Prometheus metrics, and a Grafana dashboard.
+* **Container image:** `ghcr.io/chrj/mxgate` for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, with signed attestations for the source and the SBOM.
