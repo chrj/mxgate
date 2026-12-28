@@ -19,6 +19,17 @@ flowchart LR
     route --> forward["Another address"]
     route --> maildir["Maildir"]
     route --> command["Program"]
+
+    classDef outside fill:#57606a,stroke:#8b949e,color:#fff
+    classDef filter fill:#0969da,stroke:#54aeff,color:#fff
+    classDef rewrite fill:#8250df,stroke:#c297ff,color:#fff
+    classDef route fill:#1a7f37,stroke:#4ac26b,color:#fff
+    class sender,upstream,forward,maildir,command outside
+    class filter filter
+    class rewrite rewrite
+    class route route
+    style mxgate fill:none,stroke:#8b949e
+    linkStyle 3 stroke:#e5534b
 ```
 
 - Filters: SPF, DMARC (with DKIM), DNS blocklists, reverse DNS, blocked addresses and networks, header rules, rate limits, and a content scan with [rspamd](https://rspamd.com).
