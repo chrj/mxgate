@@ -209,8 +209,8 @@ func (r *Relay) helo(ctx context.Context, peer smtpd.Peer, name string) (context
 	if err != nil {
 		return ctx, err
 	}
-	if err := r.refuseEarly(s, config.AtHelo); err != nil {
-		peer.HeloName = name
+	peer.HeloName = name // the server sets it after this hook
+	if err := r.refuseEarly(ctx, s, peer, config.AtHelo); err != nil {
 		r.record(ctx, r.event(s, peer, "helo", err))
 		return ctx, err
 	}
@@ -219,7 +219,7 @@ func (r *Relay) helo(ctx context.Context, peer smtpd.Peer, name string) (context
 
 // refuseEarly applies the blocklists of a stage that has no recipient. It limits
 // the refusals, because the client can repeat the command.
-func (r *Relay) refuseEarly(s *session, stage config.Stage) error {
+func (r *Relay) refuseEarly(ctx context.Context, s *session, peer smtpd.Peer, stage config.Stage) error {
 	refusing := r.Config.Filter.RBL.Refusing(stage, "", s.rbl)
 	if len(refusing) == 0 {
 		return nil
@@ -228,7 +228,7 @@ func (r *Relay) refuseEarly(s *session, stage config.Stage) error {
 		return errTooManyRefused
 	}
 	s.rejected++
-	return r.refusal("rbl", listed(s, refusing))
+	return r.refuseListed(ctx, s, peer, stage, refusing)
 }
 
 // mail applies the blocklists of this stage and does the SPF check. All other
@@ -239,7 +239,7 @@ func (r *Relay) mail(ctx context.Context, peer smtpd.Peer, sender string) (conte
 		return ctx, err
 	}
 	s.tx = &transaction{id: rand.Text(), started: time.Now(), sender: sender}
-	if err := r.refuseEarly(s, config.AtMail); err != nil {
+	if err := r.refuseEarly(ctx, s, peer, config.AtMail); err != nil {
 		r.record(ctx, r.event(s, peer, "sender", err))
 		s.tx = nil
 		return ctx, err
@@ -298,7 +298,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, 
 	}
 	// A recipient without a route has the empty policy.
 	to, _ := r.Config.Route(rcpt)
-	if err := r.checkEnvelope(s, peer, rcpt, to.RBL); err != nil {
+	if err := r.checkEnvelope(ctx, s, peer, rcpt, to.RBL); err != nil {
 		return err
 	}
 
@@ -369,12 +369,12 @@ func (r *Relay) limitMessage(s *session) error {
 // checkEnvelope makes the decisions that need no message. The mailbox comes
 // last, so that a client that a filter refuses does not learn which mailboxes
 // exist.
-func (r *Relay) checkEnvelope(s *session, peer smtpd.Peer, rcpt, policy string) error {
+func (r *Relay) checkEnvelope(ctx context.Context, s *session, peer smtpd.Peer, rcpt, policy string) error {
 	if !containsFold(r.Config.Domains, strings.ToLower(message.Domain(rcpt))) {
 		return r.refusal("domains", smtpd.Error{Code: 550, Enhanced: smtpd.EnhancedCode{5, 7, 1}, Message: "Relay access denied, this server takes no mail for the domain of the recipient"})
 	}
 	if !s.trusted {
-		if err := r.filterEnvelope(s, rcpt, policy); err != nil {
+		if err := r.filterEnvelope(ctx, s, peer, rcpt, policy); err != nil {
 			return err
 		}
 	}
@@ -426,7 +426,7 @@ func withoutTag(addr string) string {
 
 // filterEnvelope applies the filters that need no message. The recipient comes
 // last, for the same reason as the mailbox in checkEnvelope.
-func (r *Relay) filterEnvelope(s *session, rcpt, policy string) error {
+func (r *Relay) filterEnvelope(ctx context.Context, s *session, peer smtpd.Peer, rcpt, policy string) error {
 	f := r.Config.Filter
 	refusing := f.RBL.Refusing(config.AtRcpt, policy, s.rbl)
 
@@ -436,7 +436,7 @@ func (r *Relay) filterEnvelope(s *session, rcpt, policy string) error {
 	case matchesAddress(f.BlockedSenders, s.tx.sender):
 		return r.refusal("blocked_senders", blocked("The sender is blocked here"))
 	case len(refusing) > 0:
-		return r.refusal("rbl", listed(s, refusing))
+		return r.refuseListed(ctx, s, peer, config.AtRcpt, refusing, rcpt)
 	case f.NoReverseDNS == config.Reject && s.clientName == "":
 		return r.refusal("no_reverse_dns", blocked(fmt.Sprintf("The address %s has no reverse name that resolves back to it, add a PTR record", s.ip)))
 	case f.SPF == config.Reject && s.tx.spf.Result == check.Fail:
@@ -467,9 +467,23 @@ func (r *Relay) sameVerdict(s *session, a, b string) bool {
 		slices.Equal(rbl.Tagging(a, s.rbl), rbl.Tagging(b, s.rbl))
 }
 
-// listed returns the reply for a client that zones refuse.
-func listed(s *session, zones []string) smtpd.Error {
-	return blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(zones, ", ")))
+// refuseListed logs and returns the reply for a client that zones refuse.
+func (r *Relay) refuseListed(ctx context.Context, s *session, peer smtpd.Peer, stage config.Stage, zones []string, rcpts ...string) error {
+	r.logListed(ctx, s, peer, "a block list refused the client", stage, zones, rcpts)
+	return r.refusal("rbl", blocked(fmt.Sprintf("The address %s is listed in %s, ask that list for a removal", s.ip, strings.Join(zones, ", "))))
+}
+
+// logListed logs what zones did at stage. The sender and the recipients are not
+// there at each stage.
+func (r *Relay) logListed(ctx context.Context, s *session, peer smtpd.Peer, msg string, stage config.Stage, zones, rcpts []string) {
+	attrs := []any{"session", s.id, "client_ip", s.ip, "helo", peer.HeloName, "stage", stage, "lists", zones}
+	if s.tx != nil {
+		attrs = append(attrs, "id", s.tx.id, "sender", s.tx.sender)
+	}
+	if len(rcpts) > 0 {
+		attrs = append(attrs, "recipients", rcpts)
+	}
+	r.Logger.InfoContext(ctx, msg, attrs...)
 }
 
 func blocked(msg string) smtpd.Error {

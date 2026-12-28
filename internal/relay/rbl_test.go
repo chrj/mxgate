@@ -1,7 +1,11 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/smtp"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -211,6 +215,85 @@ func TestBlocklistsBeforeTheRecipient(t *testing.T) {
 			}
 			if len(events) != len(tt.want) || events[0].Stage != tt.stage || events[0].Action != audit.Rejected {
 				t.Errorf("got the audit events %+v, want %d at the stage %s", events, len(tt.want), tt.stage)
+			}
+		})
+	}
+}
+
+// Each line of the log about a refusal or a tag holds what the relay knows at
+// that stage.
+func TestBlocklistsLog(t *testing.T) {
+	const refused, tagged = "a block list refused the client", "a block list tagged the message"
+	type line struct {
+		Msg        string
+		Session    string
+		ID         string
+		ClientIP   string `json:"client_ip"`
+		Helo       string
+		Stage      string
+		Sender     string
+		Recipients []string
+		Lists      []string
+	}
+	list := []string{"bl.example"}
+	user := []string{"user@example.com"}
+	tests := map[string]struct {
+		list config.Blocklist
+		want line
+	}{
+		"HELO": {config.Blocklist{Action: config.Reject, Stage: config.AtHelo}, line{Msg: refused, Stage: "helo", Lists: list}},
+		"MAIL": {config.Blocklist{Action: config.Reject, Stage: config.AtMail}, line{Msg: refused, Stage: "mail", Sender: "a@example.net", Lists: list}},
+		"RCPT": {config.Blocklist{Action: config.Reject, Stage: config.AtRcpt}, line{Msg: refused, Stage: "rcpt", Sender: "a@example.net", Recipients: user, Lists: list}},
+		"DATA": {config.Blocklist{Action: config.Reject, Stage: config.AtData}, line{Msg: refused, Stage: "data", Sender: "a@example.net", Recipients: user, Lists: list}},
+		"tag":  {config.Blocklist{Action: config.Tag, Stage: config.AtRcpt}, line{Msg: tagged, Stage: "data", Sender: "a@example.net", Recipients: user, Lists: list}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The client is also in dul.example, which does nothing here.
+			w := newWorld(t, blocklists(map[string]config.Blocklist{
+				"bl.example":  tt.list,
+				"dul.example": {Action: config.Off, Stage: config.AtRcpt},
+			}, map[string]config.Action{"dul.example": config.Tag}))
+			var log bytes.Buffer
+			w.app.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+			c := w.dial()
+			// The server answers each command, also after a refusal.
+			for _, command := range []string{"HELO out.example.net", "MAIL FROM:<a@example.net>", "RCPT TO:<user@example.com>", "DATA", good + ".", "QUIT"} {
+				if err := c.Text.PrintfLine("%s", command); err != nil {
+					t.Fatal(err)
+				}
+				reply, _, err := c.Text.ReadResponse(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reply >= 400 {
+					break
+				}
+			}
+			_ = c.Close()
+			w.relay.Close()
+
+			var got []line
+			for dec := json.NewDecoder(&log); dec.More(); {
+				var l line
+				if err := dec.Decode(&l); err != nil {
+					t.Fatal(err)
+				}
+				if l.Msg == refused || l.Msg == tagged {
+					got = append(got, l)
+				}
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d lines, want 1: %+v", len(got), got)
+			}
+			if got[0].Session == "" || (got[0].ID == "") != (tt.want.Sender == "") {
+				t.Errorf("got the session %q and the ID %q", got[0].Session, got[0].ID)
+			}
+			tt.want.Session, tt.want.ID = got[0].Session, got[0].ID
+			tt.want.ClientIP, tt.want.Helo = "192.0.2.7", "out.example.net"
+			if !reflect.DeepEqual(got[0], tt.want) {
+				t.Errorf("got the line %+v, want %+v", got[0], tt.want)
 			}
 		})
 	}

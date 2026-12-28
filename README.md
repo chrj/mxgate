@@ -395,7 +395,9 @@ The relay asks each blocklist in `filter.rbl.lists` about the address of the sen
 "*@example.net" = { to = "mail", rbl = "lenient" }
 ```
 
-`action` is `off`, `tag` or `reject`, and the default is `tag`. If a sender is in more than one list, `reject` wins. The log shows each connection from a listed address.
+`action` is `off`, `tag` or `reject`, and the default is `tag`. If a sender is in more than one list, `reject` wins.
+
+The log shows each connection from a listed address. It also has a line for each refusal and each tag of a blocklist, with the lists that caused it. That line holds the sender and the recipients if the relay knows them at that stage. These addresses are personal data in many countries.
 
 `stage` says when `reject` applies. It has no effect on `tag`:
 
