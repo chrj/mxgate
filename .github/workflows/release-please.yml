@@ -5,10 +5,8 @@ on:
     branches:
       - main
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+# The job uses only the token of the GitHub App, so GITHUB_TOKEN gets no access.
+permissions: {}
 
 jobs:
   release-please:

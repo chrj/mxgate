@@ -98,7 +98,8 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          # The tag with its v, which is also the version that go install gives.
+          build-args: VERSION=${{ github.ref_name }}
 
       # The attestation is signed with Sigstore and stored by GitHub, not in the
       # registry, so the package page shows only the platforms. Check it with:
