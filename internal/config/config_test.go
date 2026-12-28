@@ -317,6 +317,8 @@ func TestParseRefusesBlocklists(t *testing.T) {
 		"bad action":             {minimal + "[filter.rbl.lists]\n'bl.example' = { action = 'refuse' }", `the action of "bl.example" is "refuse"`},
 		"bad stage":              {minimal + "[filter.rbl.lists]\n'bl.example' = { stage = 'connect' }", `the stage of "bl.example" is "connect"`},
 		"bad zone":               {minimal + "[filter.rbl.lists]\n'zen' = {}", `"zen" is not a DNS zone`},
+		"zone with a pattern":    {minimal + "[filter.rbl.lists]\n'*.bl.example' = {}", `"*.bl.example" is not a DNS zone`},
+		"zone with an at sign":   {minimal + "[filter.rbl.lists]\n'a@bl.example' = {}", `"a@bl.example" is not a DNS zone`},
 		"zone without quotes":    {minimal + "[filter.rbl.lists]\nbl.example = {}", "unknown key filter.rbl.lists.bl"},
 		"zone two times":         {minimal + "[filter.rbl.lists]\n'bl.example' = {}\n'BL.example.' = {}", "two times"},
 		"policy, bad action":     {minimal + list + "[filter.rbl.policies.x]\n'bl.example' = 'refuse'", `filter.rbl.policies.x: the action of "bl.example" is "refuse"`},

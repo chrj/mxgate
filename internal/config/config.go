@@ -464,7 +464,7 @@ func lowerZones[V any](in map[string]V) (map[string]V, error) {
 
 func (b RBL) validate() error {
 	for zone, list := range b.Lists {
-		if !strings.Contains(zone, ".") || !isAddress("x@"+zone) {
+		if !strings.Contains(zone, ".") || !isAddress("x@"+zone) || strings.ContainsAny(zone, "@*?[") {
 			return fmt.Errorf("filter.rbl.lists: %q is not a DNS zone, write its whole name in quotation marks, such as \"zen.spamhaus.org\"", zone)
 		}
 		if !isAction(list.Action) {
