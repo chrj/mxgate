@@ -14,7 +14,6 @@ import (
 	"github.com/chrj/smtpd/v2"
 	"github.com/chrj/smtpd/v2/middleware"
 	"golang.org/x/net/idna"
-	"golang.org/x/net/publicsuffix"
 
 	"github.com/chrj/mxgate/internal/message"
 )
@@ -103,7 +102,9 @@ func (c Checker) SPF(ctx context.Context, peer smtpd.Peer, sender string) messag
 	defer cancel()
 
 	res := middleware.SPF(middleware.WithSPFResolver(c.Resolver)).Check(ctx, peer, sender)
-	return message.Result{Result: string(res.Result), Domain: strings.ToLower(res.Domain)}
+	// A HELO name can have the dot of the DNS root at its end.
+	domain := strings.ToLower(strings.TrimSuffix(res.Domain, "."))
+	return message.Result{Result: string(res.Result), Domain: domain}
 }
 
 // asciiDomain returns domain in lower case, with A-labels for its labels of
@@ -116,14 +117,4 @@ func asciiDomain(domain string) (string, error) {
 		}
 	}
 	return strings.ToLower(domain), nil
-}
-
-// orgDomain returns the domain under the public suffix. A public suffix is its
-// own organizational domain.
-func orgDomain(domain string) string {
-	org, err := publicsuffix.EffectiveTLDPlusOne(domain)
-	if err != nil {
-		return domain
-	}
-	return org
 }

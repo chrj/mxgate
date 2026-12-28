@@ -58,11 +58,29 @@ read_timeout = "1m"
 write_timeout = "1m"
 data_timeout = "10m"
 
-# The connections of each client address.
+# The addresses of a network share its limits.
 [rate_limit]
+ipv4_prefix = 32
+ipv6_prefix = 64
+
+[rate_limit.connections]
 enabled = true
-per_second = 1
+per_minute = 60
 burst = 20
+
+[rate_limit.messages]
+enabled = true
+per_minute = 60
+burst = 100
+
+# The messages of each sender domain that passes SPF.
+[rate_limit.sender_domains]
+enabled = false
+per_minute = 60
+burst = 100
+
+# [rate_limit.sender_domains.exceptions]
+# "example.net" = { per_minute = 600, burst = 1000 }
 
 [headers]
 prefix = "X-MXGate-"

@@ -24,6 +24,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 )
 
 // Action is what the relay does with a message that a filter matches.
@@ -282,10 +283,32 @@ type Limits struct {
 	DataTimeout           Duration `toml:"data_timeout"`
 }
 
-// RateLimit limits the connections of one client address.
+// RateLimit limits what one network or one domain sends. The addresses of a
+// network share its limits.
 type RateLimit struct {
-	Enabled   bool    `toml:"enabled"`
-	PerSecond float64 `toml:"per_second"`
+	IPv4Prefix    int           `toml:"ipv4_prefix"`
+	IPv6Prefix    int           `toml:"ipv6_prefix"`
+	Connections   Limit         `toml:"connections"`
+	Messages      Limit         `toml:"messages"`
+	SenderDomains SenderDomains `toml:"sender_domains"`
+}
+
+// SenderDomains limits the messages of each organizational domain that SPF
+// confirms. Exceptions holds the domains with a rate of their own.
+type SenderDomains struct {
+	Limit
+	Exceptions map[string]Rate `toml:"exceptions"`
+}
+
+// Limit is a Rate that the configuration can disable.
+type Limit struct {
+	Enabled bool `toml:"enabled"`
+	Rate
+}
+
+// Rate permits a burst of events, and then PerMinute events each minute.
+type Rate struct {
+	PerMinute float64 `toml:"per_minute"`
 	Burst     int     `toml:"burst"`
 }
 
@@ -385,7 +408,13 @@ func defaults() *Config {
 			WriteTimeout:          Duration(time.Minute),
 			DataTimeout:           Duration(10 * time.Minute),
 		},
-		RateLimit: RateLimit{Enabled: true, PerSecond: 1, Burst: 20},
+		RateLimit: RateLimit{
+			IPv4Prefix:    32,
+			IPv6Prefix:    64,
+			Connections:   Limit{Enabled: true, Rate: Rate{PerMinute: 60, Burst: 20}},
+			Messages:      Limit{Enabled: true, Rate: Rate{PerMinute: 60, Burst: 100}},
+			SenderDomains: SenderDomains{Limit: Limit{Rate: Rate{PerMinute: 60, Burst: 100}}},
+		},
 		Headers: Headers{
 			Prefix:                "X-MXGate-",
 			AuthenticationResults: true,
@@ -426,6 +455,9 @@ func Parse(r io.Reader) (*Config, error) {
 				return nil, fmt.Errorf("%s: %w", key, err)
 			}
 		}
+	}
+	if err := c.RateLimit.SenderDomains.normalize(); err != nil {
+		return nil, err
 	}
 	if c.Mailboxes, err = lowerMailboxes(c.Mailboxes); err != nil {
 		return nil, err
@@ -603,11 +635,8 @@ func (c *Config) validate() error {
 	if !prefixPattern.MatchString(c.Headers.Prefix) {
 		return fmt.Errorf("headers.prefix is %q, use letters, digits and hyphens, with X- at the start and a hyphen at the end", c.Headers.Prefix)
 	}
-	// TOML has the numbers nan and inf. nan <= 0 is false.
-	rate := c.RateLimit.PerSecond
-	badRate := rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0)
-	if c.RateLimit.Enabled && (badRate || c.RateLimit.Burst <= 0) {
-		return errors.New("rate_limit.per_second and rate_limit.burst must be finite numbers more than 0, set rate_limit.enabled to false to disable the limit")
+	if err := c.RateLimit.validate(); err != nil {
+		return err
 	}
 
 	l := c.Limits
@@ -804,6 +833,16 @@ func ASCIIDomain(addr string) (string, error) {
 	return addr[:at+1] + ascii, nil
 }
 
+// OrgDomain returns the domain under the public suffix, such as example.com for
+// mail.example.com. A public suffix is its own organizational domain.
+func OrgDomain(domain string) string {
+	org, err := publicsuffix.EffectiveTLDPlusOne(domain)
+	if err != nil {
+		return domain
+	}
+	return org
+}
+
 func domainOf(addr string) string {
 	return strings.ToLower(addr[strings.LastIndex(addr, "@")+1:])
 }
@@ -818,6 +857,60 @@ func isAddress(s string) bool {
 func isHostPort(s string) bool {
 	host, port, err := net.SplitHostPort(s)
 	return err == nil && host != "" && port != ""
+}
+
+func (s *SenderDomains) normalize() error {
+	exceptions := make(map[string]Rate, len(s.Exceptions))
+	for key, rate := range s.Exceptions {
+		domain, err := ASCIIDomain(key)
+		if err != nil {
+			return fmt.Errorf("rate_limit.sender_domains.exceptions: %w", err)
+		}
+		if _, ok := exceptions[domain]; ok {
+			return fmt.Errorf("rate_limit.sender_domains.exceptions: %q is there two times, remove one", domain)
+		}
+		exceptions[domain] = rate
+	}
+	s.Exceptions = exceptions
+	return nil
+}
+
+func (l *RateLimit) validate() error {
+	if l.IPv4Prefix < 1 || l.IPv4Prefix > 32 {
+		return fmt.Errorf("rate_limit.ipv4_prefix is %d, use a number from 1 to 32", l.IPv4Prefix)
+	}
+	if l.IPv6Prefix < 1 || l.IPv6Prefix > 128 {
+		return fmt.Errorf("rate_limit.ipv6_prefix is %d, use a number from 1 to 128", l.IPv6Prefix)
+	}
+	for _, v := range []struct {
+		key   string
+		limit Limit
+	}{
+		{"connections", l.Connections},
+		{"messages", l.Messages},
+		{"sender_domains", l.SenderDomains.Limit},
+	} {
+		if v.limit.Enabled && !v.limit.isValid() {
+			return fmt.Errorf("rate_limit.%s: per_minute and burst must be finite numbers more than 0, set enabled to false to disable the limit", v.key)
+		}
+	}
+	for domain, rate := range l.SenderDomains.Exceptions {
+		if !isAddress("x@"+domain) || strings.ContainsAny(domain, "@*?[") {
+			return fmt.Errorf("rate_limit.sender_domains.exceptions: %q is not a domain, write it as example.com", domain)
+		}
+		if org := OrgDomain(domain); org != domain {
+			return fmt.Errorf("rate_limit.sender_domains.exceptions: %q shares the limit of %q, use that domain", domain, org)
+		}
+		if !rate.isValid() {
+			return fmt.Errorf("rate_limit.sender_domains.exceptions: %q needs per_minute and burst, both finite numbers more than 0", domain)
+		}
+	}
+	return nil
+}
+
+// isValid refuses the TOML numbers nan and inf too. nan <= 0 is false.
+func (r Rate) isValid() bool {
+	return r.PerMinute > 0 && !math.IsNaN(r.PerMinute) && !math.IsInf(r.PerMinute, 0) && r.Burst > 0
 }
 
 func (f *Filter) validate() error {
