@@ -102,7 +102,9 @@ func (c Checker) SPF(ctx context.Context, peer smtpd.Peer, sender string) messag
 	defer cancel()
 
 	res := middleware.SPF(middleware.WithSPFResolver(c.Resolver)).Check(ctx, peer, sender)
-	return message.Result{Result: string(res.Result), Domain: strings.ToLower(res.Domain)}
+	// A HELO name can have the dot of the DNS root at its end.
+	domain := strings.ToLower(strings.TrimSuffix(res.Domain, "."))
+	return message.Result{Result: string(res.Result), Domain: domain}
 }
 
 // asciiDomain returns domain in lower case, with A-labels for its labels of

@@ -122,6 +122,7 @@ func TestSPF(t *testing.T) {
 		{"mail.example", "a@none.example", "none", "none.example"},
 		{"mail.example", "a@broken.example", "temperror", "broken.example"},
 		{"example.net", "", "pass", "example.net"},
+		{"Example.net.", "", "pass", "example.net"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sender, func(t *testing.T) {
