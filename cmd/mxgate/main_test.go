@@ -121,6 +121,8 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 	if code, body := get(t, "http://"+httpAddr+"/metrics"); code != 200 || !strings.Contains(body, "mxgate_connections_open 1\n") {
 		t.Errorf("/metrics: got %d without the open connection:\n%s", code, body)
+	} else if want := "mxgate_build_info{version=\"dev\"} 1\n"; !strings.Contains(body, want) {
+		t.Errorf("/metrics: %q is missing in:\n%s", want, body)
 	}
 
 	// The relay waits for the open session, and it takes no new ones.
@@ -150,6 +152,9 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Errorf("the relay stopped with %v", err)
+	}
+	if want := `msg="the relay started" version=dev `; !strings.Contains(stderr.String(), want) {
+		t.Errorf("%q is missing in the log:\n%s", want, &stderr)
 	}
 }
 
