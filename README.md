@@ -102,7 +102,7 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
    sudo install -m 644 deploy/logrotate.conf /etc/logrotate.d/mxgate
    ```
 
-3. In `/etc/mxgate/config.toml`, set `hostname`, `greeting`, `domains`, `destinations` and `routes`.
+3. In `/etc/mxgate/config.toml`, set `hostname`, `domains`, `destinations` and `routes`.
 4. In `/etc/systemd/system/mxgate.service`, set the two certificate paths.
 5. Start the relay.
 
@@ -137,7 +137,7 @@ Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. [
    sudo curl -fo /etc/mxgate/config.toml $base/config.example.toml
    ```
 
-2. In `/etc/mxgate/config.toml`, set `hostname`, `greeting`, `domains`, `destinations` and `routes`. Set `spool_dir` to `/tmp`, and set the paths of the certificate:
+2. In `/etc/mxgate/config.toml`, set `hostname`, `domains`, `destinations` and `routes`. Set `spool_dir` to `/tmp`, and set the paths of the certificate:
 
    ```toml
    [tls]
@@ -223,7 +223,7 @@ max_hops = 50
 |---|---|---|
 | `listen` | `[":25"]` | Addresses to listen on, such as `192.0.2.1:25` and `[2001:db8::1]:25`. `:25` is each address of the host. |
 | `hostname` | | Name of the MX host. The greeting, EHLO and the added fields use it. |
-| `greeting` | `<hostname> ESMTP ready.` | Text of the greeting. |
+| `greeting` | `<hostname> ESMTP mxgate (https://github.com/chrj/mxgate)` | Text of the greeting. Start it with `hostname`. |
 | `domains` | | Domains to take mail for. The relay refuses each other domain, and also subdomains that are not in the list. |
 | `mailboxes` | | The mailboxes of a domain. See [Mailboxes](#mailboxes). |
 | `routes` | | The destination of each mailbox. See [Routes](#routes). |
