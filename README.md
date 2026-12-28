@@ -382,7 +382,7 @@ If a lookup fails, the message still passes, with two exceptions. An SPF or DKIM
 
 ### Rate limits
 
-A sender over a limit gets a temporary error. A mail server then tries again later, so the mail is late but not lost.
+A sender over a limit gets a temporary error: `421` for a connection, which the relay then closes, and `450` for a message. A mail server then tries again later, so the mail is late but not lost.
 
 | Key | Default | Description |
 |---|---|---|

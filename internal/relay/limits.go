@@ -70,7 +70,7 @@ func (l *limits) connection(ip netip.Addr) error {
 	if l.connections == nil || l.connections.Allow(network) {
 		return nil
 	}
-	return overLimit("connections from "+network.String(), l.config.Connections.Rate)
+	return overLimit(421, "connections from "+network.String(), l.config.Connections.Rate)
 }
 
 // message counts a message for the network of the client, and for the domain
@@ -83,7 +83,7 @@ func (l *limits) connection(ip netip.Addr) error {
 func (l *limits) message(ip netip.Addr, spf message.Result) (string, smtpd.Error) {
 	network := l.network(ip)
 	if l.messages != nil && !l.messages.Allow(network) {
-		return "rate_limit.messages", overLimit("messages from "+network.String(), l.config.Messages.Rate)
+		return "rate_limit.messages", overLimit(450, "messages from "+network.String(), l.config.Messages.Rate)
 	}
 	if l.domains == nil || spf.Result != check.Pass {
 		return "", smtpd.Error{}
@@ -98,17 +98,19 @@ func (l *limits) message(ip netip.Addr, spf message.Result) (string, smtpd.Error
 		if exception.Allow() {
 			return "", smtpd.Error{}
 		}
-		return "rate_limit.sender_domains", overLimit("messages from "+domain, l.config.SenderDomains.Exceptions[domain])
+		return "rate_limit.sender_domains", overLimit(450, "messages from "+domain, l.config.SenderDomains.Exceptions[domain])
 	}
 	if l.domains.Allow(domain) {
 		return "", smtpd.Error{}
 	}
-	return "rate_limit.sender_domains", overLimit("messages from "+domain, l.config.SenderDomains.Rate)
+	return "rate_limit.sender_domains", overLimit(450, "messages from "+domain, l.config.SenderDomains.Rate)
 }
 
-func overLimit(what string, r config.Rate) smtpd.Error {
+// overLimit returns the reply for a client over a limit. The code is 421 if the
+// connection closes after the reply, and 450 if it stays open.
+func overLimit(code int, what string, r config.Rate) smtpd.Error {
 	return smtpd.Error{
-		Code:     450,
+		Code:     code,
 		Enhanced: smtpd.EnhancedCode{4, 7, 1},
 		Message:  fmt.Sprintf("Too many %s, the limit is %g each minute after a burst of %d", what, r.PerMinute, r.Burst),
 	}

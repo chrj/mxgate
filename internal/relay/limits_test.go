@@ -151,6 +151,8 @@ func TestMessageWithManyRecipientsCountsOnce(t *testing.T) {
 		t.Errorf("the second message in the session: got %v, want 450 with the limit", err)
 	}
 
+	_ = c.Close() // events waits for the end of the session
+
 	var deferred []string
 	for _, e := range w.events() {
 		if e.Action == "deferred" {
@@ -172,5 +174,37 @@ func TestBothFormsOfADomainShareALimit(t *testing.T) {
 	}
 	if key, _ := l.message(ip, message.Result{Result: "pass", Domain: "xn--bcher-kva.example"}); key != "rate_limit.sender_domains" {
 		t.Errorf("got the limit %q for the second message, want rate_limit.sender_domains", key)
+	}
+}
+
+// SPF checks the HELO name of a bounce, and that name can have a dot at the end.
+func TestDomainWithADotAtTheEndSharesTheLimit(t *testing.T) {
+	rate := config.Rate{PerMinute: 0.001, Burst: 1}
+	for name, domains := range map[string]config.SenderDomains{
+		"domain":    {Limit: config.Limit{Enabled: true, Rate: rate}},
+		"exception": {Limit: config.Limit{Enabled: true, Rate: config.Rate{PerMinute: 1, Burst: 9}}, Exceptions: map[string]config.Rate{"example.net": rate}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{
+				config: func(c *config.Config) { c.RateLimit.SenderDomains = domains },
+				dns:    func(r *dnstest.Resolver) { r.TXT["news.example.net"] = []string{"v=spf1 ip4:192.0.2.7 -all"} },
+			})
+			c := w.relay.Dial()
+			defer func() { _ = c.Close() }()
+			for _, step := range []struct {
+				command string
+				want    int
+			}{
+				{"EHLO example.net", 250}, {"MAIL FROM:<>", 250}, {"RCPT TO:<user@example.com>", 250}, {"RSET", 250},
+				{"EHLO news.example.net.", 250}, {"MAIL FROM:<>", 250}, {"RCPT TO:<user@example.com>", 450},
+			} {
+				if err := c.Text.PrintfLine("%s", step.command); err != nil {
+					t.Fatal(err)
+				}
+				if got, msg, err := c.Text.ReadResponse(0); err != nil || got != step.want {
+					t.Fatalf("%s: got %d %s, %v, want %d", step.command, got, msg, err, step.want)
+				}
+			}
+		})
 	}
 }

@@ -644,7 +644,8 @@ func TestAuditsAnAbortedTransactionAndTheRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := textproto.NewConn(conn)
-	if _, _, err := second.ReadResponse(450); err != nil {
+	// The connection closes after the reply, and RFC 5321 has 421 for that.
+	if _, _, err := second.ReadResponse(421); err != nil {
 		t.Error(err)
 	}
 	_ = second.Close()
