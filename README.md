@@ -3,6 +3,11 @@
 An MX server that filters and rewrites the incoming mail of your domains, before it goes to your mail server. It refuses bad mail in the SMTP session, rewrites addresses, and gives each mailbox its own destination. The mail server behind it is the *upstream*. It can be a hosted service, such as Google Workspace, or a server of your own.
 
 ```mermaid
+---
+config:
+  layout: dagre
+  look: classic
+---
 flowchart TB
     subgraph flow[" "]
         direction LR
