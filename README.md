@@ -41,8 +41,8 @@ Without a check in the relay, a policy of `p=reject` on your own domain stops pr
 
 ## Requirements
 
-- Linux with systemd for the installation in this document. mxgate itself also runs without systemd.
-- [Go](https://go.dev/dl/) 1.27 or later, to build the binary.
+- Linux, with systemd or with [Docker Compose](#container).
+- [Go](https://go.dev/dl/) 1.27 or later, if you build the binary.
 - A host with a static public IP address and a reverse DNS name. If the relay sends over IPv6, that address also needs one, or servers such as Gmail can refuse the mail. `outgoing.local_address` selects the address.
 - Port 25 open for incoming connections, and for outgoing connections if the upstream uses it. Many hosting providers block outgoing connections to port 25.
 - A TLS certificate for the name of the host.
@@ -91,28 +91,53 @@ systemctl restart mxgate
 
 ### Container
 
-Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. In the configuration, set `audit.file` to `-`, `spool_dir` to `/tmp`, and the two paths of the certificate:
+Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. [`deploy/compose.yaml`](deploy/compose.yaml) runs it with Docker Compose.
 
-```toml
-[tls]
-cert_file = "/etc/letsencrypt/live/mx.example.com/fullchain.pem"
-key_file = "/etc/letsencrypt/live/mx.example.com/privkey.pem"
-```
+1. Get the Compose file and the example configuration, and make the directory of the audit log.
 
-Then start the relay:
+   ```sh
+   base=https://raw.githubusercontent.com/chrj/mxgate/main
+   sudo mkdir -p /srv/mxgate /etc/mxgate
+   sudo install -d -m 700 /var/log/mxgate
+   sudo curl -fo /srv/mxgate/compose.yaml $base/deploy/compose.yaml
+   sudo curl -fo /etc/mxgate/config.toml $base/config.example.toml
+   ```
+
+2. In `/etc/mxgate/config.toml`, set `hostname`, `greeting`, `domains`, `destinations` and `routes`. Set `spool_dir` to `/tmp`, and set the paths of the certificate:
+
+   ```toml
+   [tls]
+   cert_file = "/etc/letsencrypt/live/mx.example.com/fullchain.pem"
+   key_file = "/etc/letsencrypt/live/mx.example.com/privkey.pem"
+   ```
+
+3. In `/srv/mxgate/compose.yaml`, replace `mx.example.com` with the name of your certificate.
+4. Make sure that the configuration is valid and that the host can reach each destination.
+
+   ```sh
+   cd /srv/mxgate
+   sudo docker compose run --rm mxgate -check
+   ```
+
+5. Start the relay, and read its log.
+
+   ```sh
+   sudo docker compose up -d
+   sudo docker compose logs -f
+   ```
+
+To install a newer version, run `sudo docker compose pull`, and then `sudo docker compose up -d`.
+
+The relay reads the certificate at the start. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
 
 ```sh
-docker run -d --name mxgate --restart unless-stopped --stop-timeout 45 \
-  --network host --user 0:0 --cap-drop ALL --cap-add NET_BIND_SERVICE \
-  --security-opt no-new-privileges --read-only --tmpfs /tmp \
-  -v /etc/mxgate:/etc/mxgate:ro \
-  -v /etc/letsencrypt:/etc/letsencrypt:ro \
-  ghcr.io/chrj/mxgate:latest
+docker restart -t 45 mxgate
 ```
 
-- CAUTION: Keep `--network host`. In another network, Docker can replace the address of the sender with one of its own. SPF, the blocklists and the rate limits then use the wrong address.
-- The relay needs `--user 0:0` and the capability to open port 25 of the host, and to read the key.
-- The files in `/tmp` do not survive a restart. If a route has a `maildir`, mount its directory. The image has no other programs, so a route with `command` needs an image of your own.
+- CAUTION: Keep `network_mode: host`. In another network, Docker can replace the address of the sender with one of its own. SPF, the blocklists and the rate limits then use the wrong address.
+- The container runs as root with one capability, to open port 25 and to read the key. Its file system is read-only.
+- If a route has a `maildir`, mount its directory. The image has no other programs, so a route with `command` needs an image of your own.
+- [`deploy/logrotate.conf`](deploy/logrotate.conf) also works for the audit log of the container.
 
 | Tag | Image |
 |---|---|
