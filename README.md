@@ -131,7 +131,7 @@ To install a newer version, run `sudo docker compose pull`, and then `sudo docke
 The relay reads the certificate at the start. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
 
 ```sh
-docker restart --time 45 mxgate
+docker restart -t 45 mxgate
 ```
 
 - CAUTION: Keep `network_mode: host`. In another network, Docker can replace the address of the sender with one of its own. SPF, the blocklists and the rate limits then use the wrong address.
