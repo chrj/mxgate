@@ -1,6 +1,5 @@
 services:
   mxgate:
-    # release-please finds the version by the marker. It needs all three numbers.
     image: ghcr.io/chrj/mxgate:0.1.1 # x-release-please-version
     container_name: mxgate
     restart: unless-stopped
