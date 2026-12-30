@@ -13,10 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"net/textproto"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -126,21 +124,16 @@ func (r *Relay) Install(srv *smtpd.Server) {
 }
 
 func (r *Relay) connect(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
-	// The session comes first, so that disconnect can tell each error here from
-	// a connection over the limit.
 	s := &session{id: rand.Text()}
 	ctx = context.WithValue(ctx, sessionKey{}, s)
+	ctx = smtpd.ContextWithLogAttrs(ctx, slog.String("session", s.id))
 
-	addr, ok := peer.Addr.(*net.TCPAddr)
-	if !ok {
-		return ctx, fmt.Errorf("the client address %v is not a TCP address", peer.Addr)
-	}
-	ip, ok := netip.AddrFromSlice(addr.IP)
+	ip, ok := peer.IP()
 	if !ok {
 		return ctx, fmt.Errorf("the client address %v holds no IP address", peer.Addr)
 	}
 
-	s.ip = ip.Unmap()
+	s.ip = ip
 	s.trusted = contains(r.Config.Filter.TrustedNetworks, s.ip)
 
 	if !s.trusted {
@@ -190,15 +183,14 @@ func reverseResult(name string, err error) string {
 }
 
 func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer, cause error) {
+	if errors.Is(cause, smtpd.ErrTooManyConnections) {
+		r.Metrics.Connection(metrics.OverLimit)
+		return
+	}
 	r.abort(ctx, peer)
 	s, err := sessionFrom(ctx)
 	if err != nil {
-		// The server refuses a connection over max_connections before the
-		// other hooks run, and it gives no cause.
-		if cause == nil {
-			r.Metrics.Connection(metrics.OverLimit)
-		}
-		return
+		return // a connection that ended before the connect hook
 	}
 	if s.open {
 		s.open = false
@@ -563,9 +555,6 @@ func (r *Relay) record(ctx context.Context, e audit.Event) {
 	}
 }
 
-// enhancedPrefix matches the status code of RFC 3463 at the start of a line.
-var enhancedPrefix = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3})\s+`)
-
 // clientError returns the reply for the client: the answer of the destination,
 // or a temporary error if there is none.
 func clientError(err error) smtpd.Error {
@@ -574,27 +563,10 @@ func clientError(err error) smtpd.Error {
 		return own
 	}
 	var reply *textproto.Error
-	if !errors.As(err, &reply) || reply.Code < 400 || reply.Code > 599 {
+	if !errors.As(err, &reply) {
 		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 4, 1}, Message: "The connection to the mailbox server failed, the message is not delivered"}
 	}
-
-	out := smtpd.Error{Code: reply.Code}
-	// 421 closes the upstream session, which the client knows nothing about.
-	if out.Code == 421 {
-		out.Code = 451
-	}
-	lines := strings.Split(reply.Msg, "\n")
-	for i, line := range lines {
-		if m := enhancedPrefix.FindStringSubmatch(line); m != nil {
-			// The pattern permits only short numbers, so Sscan reads them.
-			_, _ = fmt.Sscan(m[1]+" "+m[2]+" "+m[3], &out.Enhanced[0], &out.Enhanced[1], &out.Enhanced[2])
-			line = line[len(m[0]):]
-		}
-		lines[i] = strings.TrimSpace(line)
-	}
-	// RFC 5321 limits a reply line to 512 octets.
-	out.Message = truncate(strings.Join(lines, " "), 480)
-	return out
+	return smtpd.ErrorFromReply(reply)
 }
 
 func truncate(s string, n int) string {

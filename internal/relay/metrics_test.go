@@ -220,7 +220,8 @@ func TestOnlyTheLimitCountsAsOverLimit(t *testing.T) {
 		err     error
 		want    bool
 	}{
-		"limit":              {false, nil, true},
+		"limit":              {false, smtpd.ErrTooManyConnections, true},
+		"clean end":          {false, nil, false},
 		"handshake fails":    {false, errors.New("tls: bad certificate"), false},
 		"address is not TCP": {true, nil, false},
 	} {
