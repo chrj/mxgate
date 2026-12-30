@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/chrj/mxgate/compare/v0.2.0...v0.2.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* send no TLS session tickets to senders ([#35](https://github.com/chrj/mxgate/issues/35)) ([998fc37](https://github.com/chrj/mxgate/commit/998fc3717dc64ee9d24d3b9e620a5c7890a6da5d))
+
 ## [0.2.0](https://github.com/chrj/mxgate/compare/v0.1.1...v0.2.0) (2026-12-30)
 
 
