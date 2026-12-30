@@ -3,9 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -18,6 +25,8 @@ import (
 	"time"
 
 	"github.com/chrj/smtpd/v2"
+
+	"github.com/chrj/mxgate/internal/config"
 )
 
 const minimal = "hostname = 'mx.example.com'\ndomains = ['example.com']\nroutes = { '*@example.com' = { smtp = ['mail.example.com:25'] } }\n"
@@ -222,6 +231,103 @@ func TestServeListenersStopsAfterAnError(t *testing.T) {
 	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", bound[0]); err == nil {
 		_ = c.Close()
 		t.Errorf("%s is still open after the stop", bound[0])
+	}
+}
+
+// writeCertificate writes a certificate for mx.example.com and its key. It
+// returns the paths, and a pool that trusts the certificate.
+func writeCertificate(t *testing.T) (config.TLS, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{"mx.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	c := config.TLS{CertFile: filepath.Join(dir, "cert"), KeyFile: filepath.Join(dir, "key"), MinVersion: "1.2"}
+	for path, block := range map[string]*pem.Block{
+		c.CertFile: {Type: "CERTIFICATE", Bytes: der},
+		c.KeyFile:  {Type: "PRIVATE KEY", Bytes: keyDER},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return c, pool
+}
+
+// ticketCount counts the session tickets that a client gets.
+type ticketCount struct{ n int }
+
+func (c *ticketCount) Get(string) (*tls.ClientSessionState, bool) { return nil, false }
+func (c *ticketCount) Put(string, *tls.ClientSessionState)        { c.n++ }
+
+func TestServerTLSSendsNoSessionTickets(t *testing.T) {
+	files, pool := writeCertificate(t)
+	conf, err := serverTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, version := range map[string]uint16{"TLS 1.2": tls.VersionTLS12, "TLS 1.3": tls.VersionTLS13} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := tls.Listen("tcp", "127.0.0.1:0", conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			served := make(chan error, 1)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					served <- err
+					return
+				}
+				_, err = io.WriteString(conn, "220")
+				served <- errors.Join(err, conn.Close())
+			}()
+
+			tickets := new(ticketCount)
+			dialer := &tls.Dialer{Config: &tls.Config{
+				RootCAs: pool, ServerName: "mx.example.com", ClientSessionCache: tickets,
+				MinVersion: version, MaxVersion: version,
+			}}
+			conn, err := dialer.DialContext(context.Background(), "tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			// In TLS 1.3, the client reads a ticket together with the data.
+			if got, err := io.ReadAll(conn); err != nil || string(got) != "220" {
+				t.Errorf("got %q and %v, want 220", got, err)
+			}
+			if err := <-served; err != nil {
+				t.Error(err)
+			}
+			if tickets.n != 0 {
+				t.Errorf("the server sent %d session tickets, want none", tickets.n)
+			}
+		})
 	}
 }
 
