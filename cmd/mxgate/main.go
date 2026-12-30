@@ -266,7 +266,14 @@ func serverTLS(c config.TLS) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load the certificate of tls.cert_file and tls.key_file: %w", err)
 	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: c.Version()}, nil
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   c.Version(),
+		// In TLS 1.3, Go sends the ticket before the client finished the
+		// handshake. The mail servers of Microsoft then close the connection
+		// and send the mail without encryption. See https://go.dev/issue/70232.
+		SessionTicketsDisabled: true,
+	}, nil
 }
 
 func newHandler(format string, w io.Writer, level slog.Level) slog.Handler {

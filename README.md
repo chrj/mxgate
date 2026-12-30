@@ -459,6 +459,8 @@ CAUTION: Keep `require_tls` at `true` if you set `min_tls_version`. Without it, 
 
 There is no setting for the ciphers. The Go library ignores their order, and it has no selection for TLS 1.3.
 
+The relay sends no TLS session tickets, because the mail servers of Microsoft [can close the connection](https://go.dev/issue/70232) when they get one. A sender that comes back does the full handshake again.
+
 ### Filters
 
 The action of a filter is `off`, `tag` or `reject`. `tag` relays the message with the verdict `spam`.
