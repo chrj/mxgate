@@ -3,16 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/smtp"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chrj/smtpd/v2"
 )
 
 const minimal = "hostname = 'mx.example.com'\ndomains = ['example.com']\nroutes = { '*@example.com' = { smtp = ['mail.example.com:25'] } }\n"
@@ -125,8 +130,19 @@ func TestRunServesAndStops(t *testing.T) {
 		t.Errorf("/metrics: %q is missing in:\n%s", want, body)
 	}
 
-	// The relay waits for the open session, and it takes no new ones.
+	// The relay waits for the client with a transaction, and it takes no new
+	// sessions. A client between two messages gets an answer at once.
+	if err := c.Mail("alice@example.net"); err != nil {
+		t.Error(err)
+	}
+	idle, err := smtp.Dial(second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cancel()
+	if _, _, err := idle.Text.ReadResponse(421); err != nil {
+		t.Errorf("the idle client got %v, want a 421", err)
+	}
 	code, body := 0, ""
 	for range 100 {
 		if code, body = get(t, "http://"+httpAddr+"/readyz"); code != 200 {
@@ -155,6 +171,57 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 	if want := `msg="the relay started" version=dev `; !strings.Contains(stderr.String(), want) {
 		t.Errorf("%q is missing in the log:\n%s", want, &stderr)
+	}
+}
+
+func TestOpenListeners(t *testing.T) {
+	first, second := freeAddr(t), freeAddr(t)
+	listeners, bound, err := openListeners(context.Background(), []string{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := closeListeners(listeners); err != nil {
+			t.Error(err)
+		}
+	}()
+	if want := []string{first, second}; !slices.Equal(bound, want) {
+		t.Errorf("got the addresses %v, want %v", bound, want)
+	}
+
+	// An address that is taken closes the ones before it.
+	free := freeAddr(t)
+	if _, _, err := openListeners(context.Background(), []string{free, first}); err == nil || !strings.Contains(err.Error(), first) {
+		t.Errorf("got %v, want an error with %s", err, first)
+	}
+	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", free); err == nil {
+		_ = c.Close()
+		t.Errorf("%s is still open after the error", free)
+	}
+}
+
+// A listener that fails stops the whole relay, and the error names it.
+func TestServeListenersStopsAfterAnError(t *testing.T) {
+	listeners, bound, err := openListeners(context.Background(), []string{"127.0.0.1:0", "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listeners[1].Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	stopped := false
+	err = serveListeners(context.Background(), &smtpd.Server{Logger: logger}, listeners, 5*time.Second, func() { stopped = true }, logger)
+	if !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), bound[1]) {
+		t.Errorf("got %v, want an error of %s", err, bound[1])
+	}
+	if !stopped {
+		t.Error("the relay did not report the stop")
+	}
+	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", bound[0]); err == nil {
+		_ = c.Close()
+		t.Errorf("%s is still open after the stop", bound[0])
 	}
 }
 

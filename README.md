@@ -229,7 +229,7 @@ max_hops = 50
 | `routes` | | The destination of each mailbox. See [Routes](#routes). |
 | `destinations` | | Names for destinations. See [Routes](#routes). |
 | `spool_dir` | system default | Directory for the message that is in transfer. |
-| `shutdown_timeout` | `30s` | Time that open sessions get at a stop. |
+| `shutdown_timeout` | `30s` | Time that messages in progress get at a stop. A client between two messages gets a `421` at once. |
 | `log.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR`. The log goes to the standard error. |
 | `log.format` | `text` | `text` or `json`. |
 | `audit.file` | `-` | Path of the audit log. `-` is the standard output. |
