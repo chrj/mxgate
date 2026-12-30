@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/chrj/mxgate/compare/v0.1.1...v0.2.0) (2026-12-30)
+
+
+### Features
+
+* let messages in progress finish at a stop ([#33](https://github.com/chrj/mxgate/issues/33)) ([9bed831](https://github.com/chrj/mxgate/commit/9bed831c70a7b7fa90f5d91be9c869851d2f263a))
+* name mxgate in the default greeting ([#29](https://github.com/chrj/mxgate/issues/29)) ([a902116](https://github.com/chrj/mxgate/commit/a902116e7146493ce8e1609622a5c975fa38a046))
+
 ## [0.1.1](https://github.com/chrj/mxgate/compare/v0.1.0...v0.1.1) (2026-12-28)
 
 

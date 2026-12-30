@@ -1,6 +1,6 @@
 services:
   mxgate:
-    image: ghcr.io/chrj/mxgate:0.1.1 # x-release-please-version
+    image: ghcr.io/chrj/mxgate:0.2.0 # x-release-please-version
     container_name: mxgate
     restart: unless-stopped
     # Keep this longer than shutdown_timeout.
