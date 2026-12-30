@@ -13,10 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"net/textproto"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -49,6 +47,7 @@ type Relay struct {
 // a session one after the other, so the state needs no lock.
 type session struct {
 	id         string
+	log        *slog.Logger // adds the ID to each line
 	ip         netip.Addr
 	trusted    bool
 	open       bool // the metrics count the connection as open
@@ -126,21 +125,17 @@ func (r *Relay) Install(srv *smtpd.Server) {
 }
 
 func (r *Relay) connect(ctx context.Context, peer smtpd.Peer) (context.Context, error) {
-	// The session comes first, so that disconnect can tell each error here from
-	// a connection over the limit.
-	s := &session{id: rand.Text()}
+	id := rand.Text()
+	s := &session{id: id, log: r.Logger.With("session", id)}
 	ctx = context.WithValue(ctx, sessionKey{}, s)
+	ctx = smtpd.ContextWithLogAttrs(ctx, slog.String("session", s.id))
 
-	addr, ok := peer.Addr.(*net.TCPAddr)
-	if !ok {
-		return ctx, fmt.Errorf("the client address %v is not a TCP address", peer.Addr)
-	}
-	ip, ok := netip.AddrFromSlice(addr.IP)
+	ip, ok := peer.IP()
 	if !ok {
 		return ctx, fmt.Errorf("the client address %v holds no IP address", peer.Addr)
 	}
 
-	s.ip = ip.Unmap()
+	s.ip = ip
 	s.trusted = contains(r.Config.Filter.TrustedNetworks, s.ip)
 
 	if !s.trusted {
@@ -159,8 +154,8 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer) (context.Context, 
 	s.clientName, err = r.Checker.ReverseName(ctx, s.ip)
 	r.Metrics.Check("reverse_dns", start, reverseResult(s.clientName, err))
 	if err != nil {
-		r.Logger.WarnContext(ctx, "the reverse lookup failed, the client gets no name",
-			"session", s.id, "client_ip", s.ip, "error", err)
+		s.log.WarnContext(ctx, "the reverse lookup failed, the client gets no name",
+			"client_ip", s.ip, "error", err)
 	}
 	zones := r.Config.Filter.RBL.Zones()
 	if len(zones) == 0 || s.trusted {
@@ -171,8 +166,8 @@ func (r *Relay) connect(ctx context.Context, peer smtpd.Peer) (context.Context, 
 	result := "clean"
 	if len(s.rbl) > 0 {
 		result = "listed"
-		r.Logger.InfoContext(ctx, "the client is in a block list",
-			"session", s.id, "client_ip", s.ip, "lists", s.rbl)
+		s.log.InfoContext(ctx, "the client is in a block list",
+			"client_ip", s.ip, "lists", s.rbl)
 	}
 	r.Metrics.Check("rbl", start, result)
 	return ctx, nil
@@ -190,15 +185,14 @@ func reverseResult(name string, err error) string {
 }
 
 func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer, cause error) {
+	if errors.Is(cause, smtpd.ErrTooManyConnections) {
+		r.Metrics.Connection(metrics.OverLimit)
+		return
+	}
 	r.abort(ctx, peer)
 	s, err := sessionFrom(ctx)
 	if err != nil {
-		// The server refuses a connection over max_connections before the
-		// other hooks run, and it gives no cause.
-		if cause == nil {
-			r.Metrics.Connection(metrics.OverLimit)
-		}
-		return
+		return // a connection that ended before the connect hook
 	}
 	if s.open {
 		s.open = false
@@ -326,7 +320,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, 
 	if s.tx.up == nil {
 		up, err := r.Router.Begin(ctx, dest, s.tx.sender)
 		if err != nil {
-			r.Logger.WarnContext(ctx, "the destination did not take the transaction",
+			s.log.WarnContext(ctx, "the destination did not take the transaction",
 				"id", s.tx.id, "recipient", rcpt, "error", err)
 			return clientError(err)
 		}
@@ -342,7 +336,7 @@ func (r *Relay) takeRecipient(ctx context.Context, s *session, peer smtpd.Peer, 
 	}
 	var reply *textproto.Error
 	if !errors.As(err, &reply) || reply.Code == 421 {
-		r.Logger.WarnContext(ctx, "the session with the destination broke", "id", s.tx.id, "error", err)
+		s.log.WarnContext(ctx, "the session with the destination broke", "id", s.tx.id, "error", err)
 		s.tx.broken = err
 		s.tx.up.Close()
 	} else if s.tx.up.Partial() && len(s.tx.rcpts) == 0 {
@@ -478,14 +472,14 @@ func (r *Relay) refuseListed(ctx context.Context, s *session, peer smtpd.Peer, s
 // logListed logs what zones did at stage. The sender and the recipients are not
 // there at each stage.
 func (r *Relay) logListed(ctx context.Context, s *session, peer smtpd.Peer, msg string, stage config.Stage, zones, rcpts []string) {
-	attrs := []any{"session", s.id, "client_ip", s.ip, "helo", peer.HeloName, "stage", stage, "lists", zones}
+	attrs := []any{"client_ip", s.ip, "helo", peer.HeloName, "stage", stage, "lists", zones}
 	if s.tx != nil {
 		attrs = append(attrs, "id", s.tx.id, "sender", s.tx.sender)
 	}
 	if len(rcpts) > 0 {
 		attrs = append(attrs, "recipients", rcpts)
 	}
-	r.Logger.InfoContext(ctx, msg, attrs...)
+	s.log.InfoContext(ctx, msg, attrs...)
 }
 
 func blocked(msg string) smtpd.Error {
@@ -563,9 +557,6 @@ func (r *Relay) record(ctx context.Context, e audit.Event) {
 	}
 }
 
-// enhancedPrefix matches the status code of RFC 3463 at the start of a line.
-var enhancedPrefix = regexp.MustCompile(`^([245])\.(\d{1,3})\.(\d{1,3})\s+`)
-
 // clientError returns the reply for the client: the answer of the destination,
 // or a temporary error if there is none.
 func clientError(err error) smtpd.Error {
@@ -574,27 +565,10 @@ func clientError(err error) smtpd.Error {
 		return own
 	}
 	var reply *textproto.Error
-	if !errors.As(err, &reply) || reply.Code < 400 || reply.Code > 599 {
+	if !errors.As(err, &reply) {
 		return smtpd.Error{Code: 451, Enhanced: smtpd.EnhancedCode{4, 4, 1}, Message: "The connection to the mailbox server failed, the message is not delivered"}
 	}
-
-	out := smtpd.Error{Code: reply.Code}
-	// 421 closes the upstream session, which the client knows nothing about.
-	if out.Code == 421 {
-		out.Code = 451
-	}
-	lines := strings.Split(reply.Msg, "\n")
-	for i, line := range lines {
-		if m := enhancedPrefix.FindStringSubmatch(line); m != nil {
-			// The pattern permits only short numbers, so Sscan reads them.
-			_, _ = fmt.Sscan(m[1]+" "+m[2]+" "+m[3], &out.Enhanced[0], &out.Enhanced[1], &out.Enhanced[2])
-			line = line[len(m[0]):]
-		}
-		lines[i] = strings.TrimSpace(line)
-	}
-	// RFC 5321 limits a reply line to 512 octets.
-	out.Message = truncate(strings.Join(lines, " "), 480)
-	return out
+	return smtpd.ErrorFromReply(reply)
 }
 
 func truncate(s string, n int) string {

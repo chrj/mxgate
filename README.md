@@ -596,7 +596,7 @@ Each line is one record of `log/slog`, by default as a JSON object. `msg` holds 
 | `failed` | The message did not arrive whole, or the relay had an internal error. |
 | `aborted` | The sender stopped before the message. |
 
-An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. `upstream` is the destination: a server, `maildir:` with a path, or `command:` with a program. `upstream_reply` is its reply. For a `copy`, both hold all destinations. `id` is the same value as in the `Received` field.
+An event holds the addresses, the sender IP, the TLS version, the results of the checks, the verdict, the size, the SHA-256 and the `Message-ID`. After a scan, it holds the action, the score and the rules of rspamd. `upstream` is the destination: a server, `maildir:` with a path, or `command:` with a program. `upstream_reply` is its reply. For a `copy`, both hold all destinations. `id` is the same value as in the `Received` field. `session` is the same value as in the log lines of that connection, so you can find the lines that belong to an event.
 
 This command shows what the relay rejected:
 

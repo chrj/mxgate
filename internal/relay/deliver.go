@@ -87,11 +87,11 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 	r.Metrics.Check("dkim", start, dkimResults(f.dkim, err)...)
 	if err != nil {
 		// The library cannot read the header. Without a result, DMARC fails.
-		r.Logger.WarnContext(ctx, "the DKIM check failed", "id", s.tx.id, "error", err)
+		s.log.WarnContext(ctx, "the DKIM check failed", "id", s.tx.id, "error", err)
 	}
 	from, err := header.FromDomain()
 	if err != nil {
-		r.Logger.InfoContext(ctx, "the message has no author domain for DMARC", "id", s.tx.id, "error", err)
+		s.log.InfoContext(ctx, "the message has no author domain for DMARC", "id", s.tx.id, "error", err)
 		f.malformed = true
 		f.dmarc = message.Result{Result: check.PermError}
 	} else {
@@ -152,11 +152,11 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		return io.MultiReader(bytes.NewReader(newHeader), spool.readerFrom(header.Len()))
 	})
 	if err != nil {
-		r.Logger.WarnContext(ctx, "the destination did not take the message", "id", s.tx.id, "destination", s.tx.up.Name(), "error", err)
+		s.log.WarnContext(ctx, "the destination did not take the message", "id", s.tx.id, "destination", s.tx.up.Name(), "error", err)
 		return clientError(err)
 	}
 	if receipt.Refused != nil {
-		r.Logger.WarnContext(ctx, "a destination refused its copy of the message, and another one took it",
+		s.log.WarnContext(ctx, "a destination refused its copy of the message, and another one took it",
 			"id", s.tx.id, "error", receipt.Refused)
 	}
 	e.UpstreamReply = receipt.Reply
@@ -289,7 +289,7 @@ func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spoo
 		return fmt.Errorf("the scan of the message stopped: %w", ctx.Err())
 	}
 	if err != nil {
-		r.Logger.WarnContext(ctx, "the rspamd scan failed, the message passes without it",
+		s.log.WarnContext(ctx, "the rspamd scan failed, the message passes without it",
 			"id", s.tx.id, "client_ip", s.ip, "error", err)
 		return nil
 	}
