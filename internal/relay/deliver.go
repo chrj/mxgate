@@ -107,7 +107,7 @@ func (r *Relay) process(ctx context.Context, s *session, peer smtpd.Peer, env *s
 		e.DKIM = append(e.DKIM, d.Result+" "+d.Domain)
 	}
 
-	// The end of the session or a stop of the server cancels ctx. The lookups
+	// The end of the session or of shutdown_timeout cancels ctx. The lookups
 	// then failed for that reason, and their results say nothing.
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("the checks of the message stopped: %w", err)

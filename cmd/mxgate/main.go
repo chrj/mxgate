@@ -18,13 +18,13 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/chrj/smtpd/v2"
 
 	"github.com/chrj/mxgate/internal/audit"
 	"github.com/chrj/mxgate/internal/check"
 	"github.com/chrj/mxgate/internal/config"
-	"github.com/chrj/mxgate/internal/listen"
 	"github.com/chrj/mxgate/internal/metrics"
 	"github.com/chrj/mxgate/internal/monitor"
 	"github.com/chrj/mxgate/internal/relay"
@@ -146,7 +146,7 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 	srv := &smtpd.Server{TLSConfig: tlsConfig}
 	r.Install(srv)
 
-	ln, addrs, err := listen.Open(ctx, cfg.Listen)
+	listeners, addrs, err := openListeners(ctx, cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -163,32 +163,77 @@ func serve(ctx context.Context, cfg *config.Config, tlsConfig *tls.Config, dns *
 		}
 		stop, err := serveHTTP(ctx, cfg.HTTP.Listen, monitor.NewServer(ready, set, logger), logger)
 		if err != nil {
-			return errors.Join(err, ln.Close())
+			return errors.Join(err, closeListeners(listeners))
 		}
 		defer stop()
 	}
 
-	served := make(chan error, 1)
-	go func() { served <- srv.Serve(ln) }()
+	return serveListeners(ctx, srv, listeners, cfg.ShutdownTimeout.D(), func() { stopping.Store(true) }, logger)
+}
 
+// serveListeners serves srv on each listener until ctx ends or a listener
+// fails. It then calls stopping, and gives the messages in progress the time of
+// timeout to finish. The error names each listener that failed.
+func serveListeners(ctx context.Context, srv *smtpd.Server, listeners []net.Listener, timeout time.Duration, stopping func(), logger *slog.Logger) error {
+	served := make(chan error, len(listeners))
+	for _, ln := range listeners {
+		go func() {
+			err := srv.Serve(ln)
+			// Serve leaves ln open if the server stopped before the call. In
+			// each other case ln is closed, and this error says only that.
+			_ = ln.Close()
+			if errors.Is(err, smtpd.ErrServerClosed) {
+				err = nil
+			} else {
+				err = fmt.Errorf("serve on %s: %w", ln.Addr(), err)
+			}
+			served <- err
+		}()
+	}
+
+	var errs []error
 	select {
 	case err := <-served:
-		return fmt.Errorf("serve on %v: %w", addrs, err)
+		errs = append(errs, err)
 	case <-ctx.Done():
 	}
 
-	stopping.Store(true)
-	logger.Info("the relay stops and waits for the open sessions", "timeout", cfg.ShutdownTimeout.D())
+	stopping()
+	logger.Info("the relay stops and waits for the messages in progress", "timeout", timeout)
 	// ctx ended with the signal, so the wait needs a context of its own.
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout.D())
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("the relay closed sessions that were still open, those clients send their mail again", "error", err)
 	}
-	if err := <-served; !errors.Is(err, smtpd.ErrServerClosed) {
-		return fmt.Errorf("serve on %v: %w", addrs, err)
+	for len(errs) < len(listeners) {
+		errs = append(errs, <-served)
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// openListeners listens on each address. It also returns the addresses that it
+// bound. If one address fails, it closes the others.
+func openListeners(ctx context.Context, addrs []string) ([]net.Listener, []string, error) {
+	var listeners []net.Listener
+	var bound []string
+	for _, addr := range addrs {
+		ln, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
+		if err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeListeners(listeners))
+		}
+		listeners = append(listeners, ln)
+		bound = append(bound, ln.Addr().String())
+	}
+	return listeners, bound, nil
+}
+
+func closeListeners(listeners []net.Listener) error {
+	var errs []error
+	for _, ln := range listeners {
+		errs = append(errs, ln.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // serveHTTP starts srv and returns a function that stops it. A later fault of srv

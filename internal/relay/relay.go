@@ -207,12 +207,11 @@ func (r *Relay) disconnect(ctx context.Context, peer smtpd.Peer, cause error) {
 }
 
 // helo applies the blocklists of this stage.
-func (r *Relay) helo(ctx context.Context, peer smtpd.Peer, name string) (context.Context, error) {
+func (r *Relay) helo(ctx context.Context, peer smtpd.Peer, _ string) (context.Context, error) {
 	s, err := sessionFrom(ctx)
 	if err != nil {
 		return ctx, err
 	}
-	peer.HeloName = name // the server sets it after this hook
 	if err := r.refuseEarly(ctx, s, peer, config.AtHelo); err != nil {
 		r.record(ctx, r.event(s, peer, "helo", err))
 		return ctx, err

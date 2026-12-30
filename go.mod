@@ -8,7 +8,7 @@ require (
 	blitiri.com.ar/go/spf v1.6.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/chrj/keyrate v0.2.6
-	github.com/chrj/smtpd/v2 v2.11.0
+	github.com/chrj/smtpd/v2 v2.12.0
 	github.com/emersion/go-msgauth v0.7.2
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/net v0.65.0
