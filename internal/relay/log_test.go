@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 
+	"github.com/chrj/smtpd/v2"
+	"github.com/chrj/smtpd/v2/smtptest"
+
+	"github.com/chrj/mxgate/internal/config"
 	"github.com/chrj/mxgate/internal/dnstest"
 )
 
@@ -39,19 +44,75 @@ func TestServerLogHoldsTheSession(t *testing.T) {
 	}
 	w.relay.Close()
 
-	type line struct{ Msg, Session string }
-	var lines []line
-	for dec := json.NewDecoder(&log); dec.More(); {
-		var l line
-		if err := dec.Decode(&l); err != nil {
+	wantOneSession(t, &log, "the client is in a block list", "tls handshake failed")
+}
+
+// wantOneSession makes sure that log holds the messages want, in that order and
+// with the same session.
+func wantOneSession(t *testing.T, log *bytes.Buffer, want ...string) {
+	t.Helper()
+	var msgs []string
+	sessions := map[string]bool{}
+	for dec := json.NewDecoder(log); dec.More(); {
+		var line struct{ Msg, Session string }
+		if err := dec.Decode(&line); err != nil {
 			t.Fatal(err)
 		}
-		lines = append(lines, l)
+		msgs = append(msgs, line.Msg)
+		sessions[line.Session] = true
 	}
-	if len(lines) != 2 || lines[0].Msg != "the client is in a block list" || lines[1].Msg != "tls handshake failed" {
-		t.Fatalf("got the lines %+v, want one of the relay and one of the library", lines)
+	if !slices.Equal(msgs, want) {
+		t.Errorf("got the lines %q, want %q", msgs, want)
 	}
-	if lines[0].Session == "" || lines[1].Session != lines[0].Session {
-		t.Errorf("got the sessions %q and %q, want the same one", lines[0].Session, lines[1].Session)
+	if len(sessions) != 1 || sessions[""] {
+		t.Errorf("got the sessions %v, want one", sessions)
+	}
+}
+
+func TestRelayLogHoldsTheSession(t *testing.T) {
+	const noAuthor = "Subject: hello\r\n\r\nbody\r\n"
+	refused := smtpd.Error{Code: 552, Message: "Too large"}
+
+	for name, tt := range map[string]struct {
+		fault  smtptest.Fault
+		rspamd config.Action
+		want   []string
+	}{
+		"start of the transaction": {
+			smtptest.Fault{At: smtptest.AtConnect, Reply: refused}, config.Off,
+			[]string{"the client is in a block list", "the destination did not take the transaction"},
+		},
+		"recipient": {
+			smtptest.Fault{At: smtptest.AtRcpt, Reply: smtpd.ErrDropConnection}, config.Off,
+			[]string{"the client is in a block list", "the session with the destination broke"},
+		},
+		"message": {
+			smtptest.Fault{At: smtptest.AtMessage, Reply: refused}, config.Tag,
+			[]string{
+				"the client is in a block list",
+				"the message has no author domain for DMARC",
+				"rbl tagged",
+				"the rspamd scan failed, the message passes without it",
+				"the destination did not take the message",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, options{
+				dns:    func(r *dnstest.Resolver) { r.IP["7.2.0.192.bl.example"] = []string{"127.0.0.2"} },
+				faults: []smtptest.Fault{tt.fault},
+				config: func(c *config.Config) {
+					c.Filter.Rspamd.Action, c.Filter.Rspamd.URL = tt.rspamd, "http://127.0.0.1:1"
+				},
+			})
+			var log bytes.Buffer
+			w.app.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+			if got := w.send("a@example.net", "user@example.com", noAuthor); got < 400 {
+				t.Fatalf("got %d, want an error", got)
+			}
+			w.relay.Close()
+			wantOneSession(t, &log, tt.want...)
+		})
 	}
 }
