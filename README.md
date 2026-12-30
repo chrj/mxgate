@@ -160,7 +160,11 @@ Each release has an image for `linux/amd64`, `linux/arm64` and `linux/arm/v7`. [
    sudo docker compose logs -f
    ```
 
-To install a newer version, run `sudo docker compose pull`, and then `sudo docker compose up -d`.
+To install a newer version:
+
+1. Read [CHANGELOG.md](CHANGELOG.md).
+2. In `/srv/mxgate/compose.yaml`, change the tag of the image to the new version.
+3. Run `sudo docker compose pull`, and then `sudo docker compose up -d`.
 
 The relay reads the certificate at the start. For certbot, put this command in `/etc/letsencrypt/renewal-hooks/deploy/`:
 
@@ -175,8 +179,8 @@ docker restart -t 45 mxgate
 
 | Tag | Image |
 |---|---|
-| `0.1.0` | One release. This tag does not change. |
-| `0.1` | The newest `0.1.x` release. |
+| `X.Y.Z` | One release. This tag does not change. The Compose file uses it. |
+| `X.Y` | The newest release that starts with `X.Y`. |
 | `latest` | The newest release. |
 
 Each image has a signed attestation of its source and one with the list of its contents (SBOM). To make sure that an image comes from this repository, use the GitHub CLI:
@@ -679,7 +683,7 @@ To report a fault or to send a change, read [CONTRIBUTING.md](CONTRIBUTING.md). 
 
 ### Releases
 
-[release-please](https://github.com/googleapis/release-please) reads the titles of the merged pull requests. It keeps a pull request for the next release, with the version and `CHANGELOG.md`. The merge of that pull request makes the tag, and the tag starts the workflow that publishes the image.
+[release-please](https://github.com/googleapis/release-please) reads the titles of the merged pull requests. It keeps a pull request for the next release, with the version, `CHANGELOG.md` and the image tag in `deploy/compose.yaml`. The merge of that pull request makes the tag, and the tag starts the workflow that publishes the image.
 
 Before version 1.0, a breaking change increases the second number, such as `0.1.0` to `0.2.0`.
 
