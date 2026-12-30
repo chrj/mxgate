@@ -179,9 +179,6 @@ func serveListeners(ctx context.Context, srv *smtpd.Server, listeners []net.List
 	for _, ln := range listeners {
 		go func() {
 			err := srv.Serve(ln)
-			// Serve leaves ln open if the server stopped before the call. In
-			// each other case ln is closed, and this error says only that.
-			_ = ln.Close()
 			if errors.Is(err, smtpd.ErrServerClosed) {
 				err = nil
 			} else {
