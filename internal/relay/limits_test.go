@@ -127,7 +127,7 @@ func TestMessageLimits(t *testing.T) {
 
 func TestMessageWithManyRecipientsCountsOnce(t *testing.T) {
 	w := newWorld(t, options{config: func(c *config.Config) {
-		c.RateLimit.Messages = config.Limit{Enabled: true, Rate: config.Rate{PerMinute: 0.001, Burst: 1}}
+		c.RateLimit.Messages = config.Limit{Enabled: true, PerMinute: 0.001, Burst: 1}
 	}})
 	c := w.relay.Dial()
 	defer func() { _ = c.Close() }()
