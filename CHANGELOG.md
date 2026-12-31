@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/chrj/mxgate/compare/v0.2.1...v0.2.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* log the session ID with each line and update smtpd to v2.13.0 ([#37](https://github.com/chrj/mxgate/issues/37)) ([66a1324](https://github.com/chrj/mxgate/commit/66a1324483c4b9da3e77599c3ecb129bb8c7a0f6))
+
 ## [0.2.1](https://github.com/chrj/mxgate/compare/v0.2.0...v0.2.1) (2026-12-30)
 
 
