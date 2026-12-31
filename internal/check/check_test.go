@@ -77,10 +77,10 @@ func TestListed(t *testing.T) {
 
 // One zone without an answer must not hide the listing in the next one.
 func TestListedAsksEveryZone(t *testing.T) {
-	r := &names{Resolver: dnstest.Resolver{
+	r := &names{
 		IP:     map[string][]string{"7.2.0.192.listed.example": {"127.0.0.2"}},
 		Broken: map[string]bool{"7.2.0.192.broken.example": true},
-	}}
+	}
 	c := Checker{Resolver: r, Timeout: 5 * time.Second}
 
 	got := c.Listed(context.Background(), peer("192.0.2.7", ""), []string{"broken.example", "listed.example"})

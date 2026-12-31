@@ -152,8 +152,7 @@ func (t *Transaction) Close() {
 }
 
 func isPermanent(err error) bool {
-	var own smtpd.Error
-	if errors.As(err, &own) {
+	if own, ok := errors.AsType[smtpd.Error](err); ok {
 		return own.Code >= 500
 	}
 	return upstream.IsPermanent(err)

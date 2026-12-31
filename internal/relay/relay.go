@@ -560,8 +560,7 @@ func (r *Relay) record(ctx context.Context, e audit.Event) {
 // clientError returns the reply for the client: the answer of the destination,
 // or a temporary error if there is none.
 func clientError(err error) smtpd.Error {
-	var own smtpd.Error
-	if errors.As(err, &own) {
+	if own, ok := errors.AsType[smtpd.Error](err); ok {
 		return own
 	}
 	var reply *textproto.Error

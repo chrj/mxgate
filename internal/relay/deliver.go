@@ -299,8 +299,7 @@ func (r *Relay) scan(ctx context.Context, s *session, peer smtpd.Peer, msg *spoo
 	if spam {
 		e.Reasons = append(e.Reasons, "rspamd")
 	}
-	var refusal smtpd.Error
-	if errors.As(err, &refusal) {
+	if refusal, ok := errors.AsType[smtpd.Error](err); ok {
 		return r.refusal("rspamd", refusal)
 	}
 	if spam {
